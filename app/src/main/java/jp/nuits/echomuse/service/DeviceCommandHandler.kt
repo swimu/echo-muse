@@ -106,27 +106,48 @@ internal class DeviceCommandHandler(
                     .put("wake_listening_active", s.wakeListeningActive)
                     .put("hardware_mic_muted", s.hardwareMicMuted)
             }
-            "display.card" -> {
+            "display.card", "display.agenda", "display.climate",
+            "display.checklist", "display.prep_note", "display.temperature_history" -> {
                 val st = store()
                 if (ownerKey != null && st != null && !st.matchesPairing(ownerKey)) {
                     throw CommandFailure("unpaired", "unpaired")
                 }
                 val text = sanitizeDisplayText(params.optString("text", "")).trim().take(200)
+                val agenda = if (name == "display.agenda") StandbyAgenda.parse(params) else null
+                val climate = if (name == "display.climate") StandbyClimate.parse(params) else null
+                val checklist = if (name == "display.checklist") StandbyMemo.parse(params, prep = false) else null
+                val prep = if (name == "display.prep_note") StandbyMemo.parse(params, prep = true) else null
+                val history = if (name == "display.temperature_history") StandbyTemperatureHistory.parse(params) else null
                 onBeforeStateUpdateForTest?.invoke()
                 var accepted = true
+                var applied = false
                 _state.update { prev ->
                     val ownerValid = ownerKey == null ||
                         ((st == null || st.matchesPairing(ownerKey)) &&
                             (prev.pairedOwnerKey == ownerKey || (st == null && prev.pairedOwnerKey.isEmpty())))
-                    if (!ownerValid) {
-                        accepted = false
-                        prev
-                    } else {
-                        prev.copy(pinnedNotice = text)
+                    accepted = ownerValid
+                    val currentAgenda = prev.standbyAgenda
+                    val currentClimate = prev.standbyClimate
+                    val currentHistory = prev.standbyTemperatureHistory
+                    applied = ownerValid && (agenda == null || currentAgenda == null ||
+                        agenda.fetchedAt > currentAgenda.fetchedAt) &&
+                        (climate == null || currentClimate == null || climate.observedAt > currentClimate.observedAt) &&
+                        (history == null || currentHistory == null ||
+                            history.points.last().time > currentHistory.points.last().time)
+                    when {
+                        !applied -> prev
+                        agenda != null -> prev.copy(standbyAgenda = agenda)
+                        climate != null -> prev.copy(standbyClimate = climate)
+                        checklist != null -> prev.copy(standbyChecklist = checklist)
+                        prep != null -> prev.copy(standbyPrepNote = prep)
+                        history != null -> prev.copy(standbyTemperatureHistory = history)
+                        else -> prev.copy(pinnedNotice = text)
                     }
                 }
                 if (!accepted) {
                     throw CommandFailure("unpaired", "unpaired")
+                } else if (name != "display.card") {
+                    JSONObject().put("applied", applied)
                 } else {
                     JSONObject().put("pinned", text)
                 }

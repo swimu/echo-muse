@@ -9,6 +9,95 @@ In `settings.gradle.kts`, `echo-muse` declares a JitPack repository restricted t
 - Extracting chat message text, general-purpose remote device control, Wi-Fi configuration, and firmware for other models are out of scope. Echo Muse exposes `echomuse.health` (including `sdk_version`, which returns the `muse-gadget-android` tag in use), `display.card`, `sound.play`, `device.guide`, and the device control commands below. `device.health` was renamed to `echomuse.health` because `device.*` is a prefix reserved by the SDK.
 - `SavedPairing` requires the `pairing_id` field. Old-format `pairing.json` files without `pairing_id` are not loaded, so re-pairing is required after updating.
 
+## Standby agenda (`display.agenda`)
+
+The paired Muse task supplies the complete snapshot for `date` and the following day in Asia/Tokyo. Query only the user's own calendar; do not fetch or send shared calendars such as `tm741`. This command is independent of `display.card`, which supplies the note.
+
+```json
+{
+  "date": "2026-12-28",
+  "fetched_at": "2026-12-28T07:30:00+09:00",
+  "expires_at": "2026-12-28T09:30:00+09:00",
+  "events": [
+    {
+      "title": "Lunch",
+      "start": "2026-12-28T12:00:00+09:00",
+      "end": "2026-12-28T13:00:00+09:00",
+      "all_day": false,
+      "color": "#33B679"
+    }
+  ]
+}
+```
+
+- Send up to 100 events overlapping the two-day window. For all-day events, send `all_day: true` and use JST midnight boundaries with an exclusive end. Titles may be up to 200 characters.
+- Resolve the Google Calendar event color on the Muse side and send the optional `color` as `#RRGGBB`. Omit it when no event color is available; Echo Muse will use its default accent.
+- Send `events: []` when a successful fetch finds no events. Do not send an empty snapshot for a fetch failure. Update `fetched_at` after each successful fetch and set a future expiry no later than the end of the two-day window.
+- `{"applied":true}` means the snapshot was replaced. Older or duplicate snapshots return `{"applied":false}`. Invalid snapshots leave the previous one intact. The snapshot is kept in memory, expires automatically, and is discarded on app restart or pairing change; the next scheduled delivery repopulates it.
+
+To preview sample data on the Echo Show, choose `standby-morning`, `standby-day`, `standby-weekend`, `standby-evening`, or `standby-night`. The Home, Weather, and Agenda pages share a date/time header and cycle every 60 seconds. Swipe horizontally or tap a page indicator bar to navigate. After three minutes without touch, the display returns to Home and resumes cycling. Home cards stay on fixed sides; a small periodic pixel shift is retained. Use `reset` to return to live weather, agenda, and notes. Weather data shown in previews is illustrative.
+
+## Live weather
+
+The Echo Show requests [Open-Meteo forecast data](https://open-meteo.com/en/docs) directly for Kobe (34.72, 135.26) and Osaka (34.69, 135.49), without an API key or Muse command. It refreshes on startup and every 30 minutes while the app is running. Home shows Osaka during its weekday daytime slot; the weather detail page shows Kobe's hourly and weekly forecasts only. If a displayed location's fetch fails, the app clears its previous forecast and **Refresh now** becomes available on the weather page. Times are in Asia/Tokyo. The current-weather precipitation chance is from the next hourly forecast; the daily chance is the daily maximum.
+
+Weather data by [Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)); conditions are translated and hourly points are sampled for the display. The [free endpoint](https://open-meteo.com/en/terms) is for non-commercial use.
+
+## Standby room climate (`display.climate`)
+
+The paired Muse task reads Nature Remo and sends the latest known state:
+
+```json
+{
+  "observed_at": "2026-12-28T07:30:00+09:00",
+  "room_c": 20.5,
+  "ac_mode": "heat",
+  "setpoint_c": 22
+}
+```
+
+- Provide the actual observation timestamp with an ISO 8601 offset. Include at least one of `room_c` and `ac_mode`; omit fields that are unknown.
+- Supported modes are `off`, `heat`, `cool`, `auto`, `dry`, and `fan`. Send `off` when the unit is off. `setpoint_c` may be omitted and is not displayed when the unit is off. Both temperatures are JSON numbers in Celsius.
+- This is a full replacement, not a merge. It returns `{"applied":true}` for a newer observation and `{"applied":false}` for an older or repeated one. Data is kept in memory, expires after two hours from observation, and is discarded on restart or pairing change. Do not refresh timestamps for stale observations.
+
+## Standby preview commands
+
+Use `standby-morning`, `standby-day`, `standby-night`, or `standby-late-night` to inspect the Home panel at 07:35, 12:05, 22:10, or 01:10 respectively.
+
+```powershell
+adb shell am broadcast -n jp.nuits.echomuse/.service.AdminCommandReceiver -a jp.nuits.echomuse.ACTION_PREVIEW_UI --es mode standby-morning
+adb shell am broadcast -n jp.nuits.echomuse/.service.AdminCommandReceiver -a jp.nuits.echomuse.ACTION_PREVIEW_UI --es mode standby-evening
+adb shell am broadcast -n jp.nuits.echomuse/.service.AdminCommandReceiver -a jp.nuits.echomuse.ACTION_PREVIEW_UI --es mode reset
+```
+
+## Time-based Home panel
+
+The device uses JST. These commands only populate the lower Home panel; they do not replace the avatar's `display.card` speech bubble.
+
+| Time | Primary | Secondary |
+| --- | --- | --- |
+| 06:00–10:00 | What to bring and wear today (`display.checklist`) | Room temperature graph |
+| 10:00–18:00 | Room temperature graph | Preparation for tomorrow (`display.prep_note`) |
+| 18:00–23:00 | Preparation for tomorrow (`display.prep_note`) | Room temperature graph |
+| 23:00–06:00 | Room temperature graph with the existing dimming behavior | Preparation memo |
+
+The lower Home panel alternates every 25 seconds. Tap the panel or the next slide's label to switch immediately. It starts on the primary slide on returning to Home or entering another time band. This does not change the full-page rotation interval.
+
+Both memo commands accept `{"date":"2026-12-28","text":"Umbrella\nLight scarf"}`. Use today's target date for `display.checklist` and tomorrow's target date for `display.prep_note`. Text can be up to 200 characters and contain newlines. Send an empty string to clear that memo. After midnight and before 06:00, a preparation memo targeting today remains available under “Prepare for today.”
+
+`display.temperature_history` replaces the complete series:
+
+```json
+{
+  "points": [
+    {"at":"2026-12-28T06:30:00+09:00","room_c":18.2},
+    {"at":"2026-12-28T07:00:00+09:00","room_c":19.1}
+  ]
+}
+```
+
+Send between 1 and 720 points with distinct ISO 8601 timestamps and numeric Celsius values. Include at least one point within the last 12 hours; do not pad missing readings. The app sorts the points and calculates the high and low from the visible 12-hour window. The current reading uses the latest measured room temperature, including a newer reading from `display.climate` if available. A temperature-history update whose last timestamp is not newer returns `{"applied":false}`; successful replacements return `{"applied":true}`. These data are held in memory and cleared on restart or pairing change.
+
 ## Playing sound effects and notification sounds (`sound.play`)
 
 The `sound.play` command is exposed through `AndroidSoundPlayer` and `LinkSession.soundPlayCommand` in `muse-gadget-android`.
