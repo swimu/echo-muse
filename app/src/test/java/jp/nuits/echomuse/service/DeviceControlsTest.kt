@@ -55,6 +55,8 @@ class DeviceControlsTest {
         assertTrue(guide.contains("display.set_night_mode"))
         assertTrue(guide.contains("display.status"))
         assertTrue(guide.contains("ambient_lux"))
+        assertTrue(guide.contains("display.agenda"))
+        assertTrue(guide.contains("display.climate"))
 
         val names = dummyCommands().map { it.name }.toSet()
         assertEquals(
@@ -63,6 +65,11 @@ class DeviceControlsTest {
                 "sound.play",
                 "echomuse.health",
                 "display.card",
+                "display.agenda",
+                "display.climate",
+                "display.checklist",
+                "display.prep_note",
+                "display.temperature_history",
                 "audio.set_volume",
                 "display.set_brightness",
                 "display.status",

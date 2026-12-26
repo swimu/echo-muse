@@ -38,6 +38,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -63,6 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -81,10 +83,31 @@ import jp.nuits.echomuse.service.ScreenStage
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
 import jp.nuits.muse.wakeword.WakeSensitivity
+import jp.nuits.echomuse.service.standbyZone
+import jp.nuits.echomuse.service.StandbyEvent
+import jp.nuits.echomuse.service.StandbyClimate
+import jp.nuits.echomuse.service.StandbyTemperatureHistory
+import jp.nuits.echomuse.service.TemperaturePoint
+import jp.nuits.echomuse.service.CurrentWeather
+import jp.nuits.echomuse.service.DailyWeather
+import jp.nuits.echomuse.service.HourlyWeather
+import jp.nuits.echomuse.service.LocalWeather
+import jp.nuits.echomuse.service.OpenMeteo
+import jp.nuits.echomuse.service.WeatherLocation
+import jp.nuits.echomuse.service.ClimateMode
+import java.text.NumberFormat
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.Instant
+import java.time.DayOfWeek
+import java.time.LocalTime
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class PerimeterFrameView(context: android.content.Context) : View(context) {
@@ -271,11 +294,54 @@ class MainActivity : Activity() {
     private lateinit var settingsOverlay: FrameLayout
 
     private lateinit var micState: TextView
-    private lateinit var talk: TextView
+    private lateinit var standbySky: StandbySky
+    private lateinit var standbyNightTint: View
+    private lateinit var slides: StandbySlides
+    private lateinit var todayAgenda: LinearLayout
+    private lateinit var tomorrowAgenda: LinearLayout
+    private lateinit var todayAgendaHeading: TextView
+    private lateinit var tomorrowAgendaHeading: TextView
+    private lateinit var weeklyWeather: FrameLayout
+    private lateinit var noWeeklyWeather: TextView
+    private var standbyTouchStart: Pair<Float, Float>? = null
+    private var standbySwipe = false
+    private lateinit var hourlyWeather: FrameLayout
+    private lateinit var hourlyHeading: TextView
+    private lateinit var weeklyHeading: TextView
+    private lateinit var refreshWeatherButton: TextView
+    private val liveWeather = mutableMapOf<WeatherLocation, LocalWeather?>()
+    private var weatherRefreshing = false
+    private var nextWeatherRefresh = 0L
+    private var sampleWeatherHour: LocalDateTime? = null
+    private var sampleWeather: LocalWeather? = null
+    private lateinit var noHourlyWeather: TextView
+    private lateinit var homeWeatherIcon: WeatherIcon
+    private lateinit var workWeatherIcon: WeatherIcon
+    private lateinit var homeForecast: FrameLayout
+    private lateinit var homeTemperature: TextView
+    private lateinit var workTemperature: TextView
     private lateinit var walk: StandbyMotion
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
+    private lateinit var homeWeather: TextView
+    private lateinit var workWeather: TextView
+    private lateinit var agendaHeading: TextView
+    private lateinit var nextAgenda: TextView
+    private lateinit var secondAgenda: TextView
+    private lateinit var climateLabel: TextView
+    private lateinit var contextHeading: TextView
+    private lateinit var contextSwitch: TextView
+    private lateinit var contextContent: FrameLayout
+    private val contextRotation = StandbyContextRotation()
+    private var displayedContext: StandbyContext? = null
+    private lateinit var contextMemo: TextView
+    private lateinit var contextMemoScroll: ScrollView
+    private lateinit var temperaturePlot: RoomTemperaturePlot
+    private lateinit var temperatureStats: TextView
+    private lateinit var temperatureStart: TextView
+    private lateinit var temperatureEnd: TextView
+    private var previewTemperaturePoints: List<TemperaturePoint> = emptyList()
     private lateinit var standbyNightBtn: TextView
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
@@ -354,9 +420,11 @@ class MainActivity : Activity() {
         }
         clockJob = uiScope.launch {
             while (isActive) {
+                refreshWeatherIfDue()
                 updateClockText()
-                walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
-                    EchoMuseRuntime.nightDisplay.state.value.nightActive)
+                val active = standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE
+                slides.tick(active)
+                walk.tick(active)
                 delay(1000L)
             }
         }
@@ -553,6 +621,9 @@ class MainActivity : Activity() {
         updateClockText()
     }
 
+    private val briefingBlue = 0xFFC7E1FF.toInt()
+    private val skyPanelTint = 0x1FFFFFFF
+    private val skyInsetTint = 0x08FFFFFF
     private val mint = 0xFF9AF4E3.toInt()
     private val ink = 0xFF072E36.toInt()
 
@@ -563,6 +634,16 @@ class MainActivity : Activity() {
         gravity = Gravity.CENTER
         includeFontPadding = false
         if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun skyLabel(value: String, size: Int, bold: Boolean = false) = label(value, size, bold).apply {
+        setShadowLayer(2.5f, 0f, 1.4f, 0xC7101C2F.toInt())
+    }
+
+    private fun briefingLabel(size: Int, bold: Boolean = false) = skyLabel("", size, bold).apply {
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
     }
 
     private fun TextView.icon(id: Int, size: Int, color: Int = Color.WHITE) {
@@ -587,10 +668,38 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) walk.touch(true)
-        val handled = super.dispatchTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                standbySwipe = false
+                if (standbyContainer.isShown && settingsOverlay.visibility != View.VISIBLE) {
+                    standbyTouchStart = event.x to event.y
+                    walk.touch(true)
+                    slides.touch(true)
+                }
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                standbyTouchStart?.let { (startX, startY) ->
+                    val dx = event.x - startX
+                    val dy = event.y - startY
+                    if (!standbySwipe && kotlin.math.abs(dx) >= 64f && kotlin.math.abs(dx) > 1.5f * kotlin.math.abs(dy)) {
+                        val cancel = MotionEvent.obtain(event)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                        standbySwipe = true
+                        slides.swipe(if (dx < 0) 1 else -1)
+                    }
+                }
+            }
+        }
+        val handled = standbySwipe || super.dispatchTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            walk.touch(false)
+            if (standbyTouchStart != null) {
+                walk.touch(false)
+                slides.touch(false)
+            }
+            standbyTouchStart = null
+            standbySwipe = false
         }
         return handled
     }
@@ -618,91 +727,244 @@ class MainActivity : Activity() {
     }
 
     private fun buildStandbyLayout() = FrameLayout(this).apply {
-        val lake = ImageView(context).apply {
-            setImageResource(R.drawable.lake)
-            scaleType = ImageView.ScaleType.FIT_XY
-            translationX = 55f
-        }
-        place(lake, -67, -34, 1094, 548)
-        val shade = View(context).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(0x000A1536, 0x9E0A1536.toInt(), 0xBB0B1639.toInt()))
-            alpha = 0f
-        }
-        place(shade, 240, 0, 720, 480)
+        standbySky = StandbySky(context)
+        addView(standbySky, MATCH_PARENT, MATCH_PARENT)
+        val homePage = FrameLayout(context)
+        addView(homePage, MATCH_PARENT, MATCH_PARENT)
         val panel = FrameLayout(context).apply { clipChildren = false }
-        addView(panel, MATCH_PARENT, MATCH_PARENT)
+        homePage.addView(panel, MATCH_PARENT, MATCH_PARENT)
+        val header = FrameLayout(context)
+        clockTextView = briefingLabel(47, true).apply { letterSpacing = -0.045f }
+        dateTextView = briefingLabel(25)
+        header.place(clockTextView, 16, 0, 145, 56)
+        header.place(dateTextView, 169, 0, 340, 56)
         val brand = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            chatLabel = label(getString(R.string.app_name), 24, true).apply {
-                icon(R.drawable.ic_wave, 34, mint)
+            chatLabel = skyLabel(getString(R.string.app_name), 24, true).apply {
+                icon(R.drawable.ic_wave, 34, briefingBlue)
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             addView(chatLabel, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-            micState = label("", 17, true).apply { setPadding(12, 0, 0, 0) }
+            micState = skyLabel("", 17, true).apply { setPadding(12, 0, 0, 0) }
             addView(micState)
         }
-        panel.place(brand, 40, 28, 310, 54)
+        header.place(brand, 535, 1, 222, 54)
         standbyNightBtn = roundButton(R.drawable.ic_dim_auto, getString(R.string.cd_auto_dim)) { cycleDimMode() }
-        panel.place(standbyNightBtn, 356, 28, 54, 54)
+        header.place(standbyNightBtn, 768, 1, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
             walk.stop()
             renderSettings(EchoMuseRuntime.state.value)
             settingsOverlay.visibility = View.VISIBLE
         }
-        panel.place(gear, 424, 28, 54, 54)
-        val clock = FrameLayout(context).apply {
-            clockTextView = label("", 144).apply {
-                typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-                letterSpacing = -0.04f
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        header.place(gear, 828, 1, 54, 54)
+        val weatherCard = briefingPanel().apply {
+            val heading = briefingLabel(25, true).apply { text = getString(R.string.briefing_weather_heading) }
+            place(heading, 21, 16, 398, 38)
+            val divider = View(context).apply { setBackgroundColor(0x408EBEFF) }
+            place(divider, 21, 180, 398, 1)
+            homeWeatherIcon = WeatherIcon(context, WeatherGlyph.SUN)
+            workWeatherIcon = WeatherIcon(context, WeatherGlyph.CLOUD)
+            place(homeWeatherIcon, 18, 74, 52, 52)
+            place(workWeatherIcon, 230, 74, 52, 52)
+            homeTemperature = briefingLabel(32, true)
+            workTemperature = briefingLabel(32, true)
+            place(homeTemperature, 75, 75, 144, 49)
+            place(workTemperature, 286, 75, 140, 49)
+            homeWeather = briefingLabel(17).apply { maxLines = 2 }
+            workWeather = briefingLabel(17).apply { maxLines = 2 }
+            place(homeWeather, 21, 129, 205, 47)
+            place(workWeather, 231, 129, 192, 47)
+            homeForecast = FrameLayout(context).apply {
+                background = roundedBg(skyInsetTint, 14f)
             }
-            place(clockTextView, 0, 0, 420, 170)
-            dateTextView = label("", 26).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(dateTextView, 9, 157, 410, 42)
-            pinnedNoticeView = label("", 17).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(pinnedNoticeView, 9, 200, 426, 56)
+            place(homeForecast, 225, 62, 200, 114)
+            climateLabel = briefingLabel(19, true).apply { setTextColor(briefingBlue) }
+            place(climateLabel, 21, 184, 398, 32)
+            place(standbyContextPanel(), 14, 220, 412, 126)
         }
-        panel.place(clock, 35, 105, 440, 256)
-        clock.pivotY = 105f
-        clock.pivotX = 172f
-        val portrait = FrameLayout(context).apply {
-            background = roundedBg(0x17FFFFFF, 224f)
-        }
-        panel.place(portrait, 496, 16, 448, 448)
-        val rim = View(context).apply { background = roundedBg(0x75FFFFFF, 214f) }
-        portrait.place(rim, 10, 10, 428, 428)
-        standbyPrimaryCard = object : FrameLayout(context) {
-            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                if (event.actionMasked == MotionEvent.ACTION_DOWN &&
-                    kotlin.math.hypot(event.x - width / 2f, event.y - height / 2f) > width / 2f) return false
-                return super.dispatchTouchEvent(event)
-            }
-        }.apply {
-            background = roundedBg(Color.WHITE, 210f)
-            outlineProvider = roundedOutline(210f)
+        panel.place(weatherCard, 35, 74, 440, 358)
+
+        val portrait = briefingPanel()
+        panel.place(portrait, 500, 74, 432, 358)
+        agendaHeading = briefingLabel(22, true).apply { setTextColor(briefingBlue) }
+        portrait.place(agendaHeading, 20, 12, 392, 32)
+        nextAgenda = briefingLabel(27, true).apply { maxLines = 2 }
+        portrait.place(nextAgenda, 20, 46, 392, 53)
+        secondAgenda = briefingLabel(23).apply { maxLines = 2 }
+        portrait.place(secondAgenda, 20, 100, 392, 52)
+
+        val ring = View(context).apply { background = roundedBg(0x184D97FF, 90f, 0xFF9AC7FF.toInt(), 2) }
+        portrait.place(ring, 237, 158, 176, 176)
+        standbyPrimaryCard = FrameLayout(context).apply {
+            background = roundedBg(Color.WHITE, 81f)
+            outlineProvider = roundedOutline(81f)
             clipToOutline = true
             contentDescription = getString(R.string.cd_talk_with_muse)
         }
-        portrait.place(standbyPrimaryCard, 14, 14, 420, 420)
+        portrait.place(standbyPrimaryCard, 244, 165, 162, 162)
         standbyAvatarImage = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        standbyPrimaryCard.place(standbyAvatarImage, 19, 38, 382, 382)
+        standbyPrimaryCard.addView(standbyAvatarImage, MATCH_PARENT, MATCH_PARENT)
         standbyAvatarVideo = avatarVideo()
-        standbyPrimaryCard.place(standbyAvatarVideo, 19, 38, 382, 382)
-        standbyPrimaryTitle = label("", 23, true).apply {
+        standbyPrimaryCard.addView(standbyAvatarVideo, MATCH_PARENT, MATCH_PARENT)
+        standbyPrimaryTitle = label("", 20, true).apply {
             setTextColor(ink)
-            setPadding(44, 0, 44, 0)
+            setPadding(18, 0, 18, 0)
+            maxLines = 5
+            ellipsize = TextUtils.TruncateAt.END
         }
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
-        talk = label("", 25, true).apply {
-            setTextColor(ink)
-            maxLines = 1
-            setOnClickListener { standbyPrimaryCard.performClick() }
+        pinnedNoticeView = briefingLabel(19)
+        portrait.place(noteScroll(pinnedNoticeView).apply {
+            background = SpeechBubble(0xFF263C59.toInt())
+            setPadding(13, 11, 25, 11)
+        }, 18, 157, 218, 177)
+        val weatherPage = standbyWeatherPage()
+        val agendaPage = standbyAgendaPage()
+        addView(weatherPage, MATCH_PARENT, MATCH_PARENT)
+        addView(agendaPage, MATCH_PARENT, MATCH_PARENT)
+        place(header, 35, 8, 890, 56)
+        val navigation = LinearLayout(context).apply {
+            gravity = Gravity.CENTER
         }
-        panel.place(talk, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, brand))
+        place(navigation, 414, 442, 132, 32)
+        val indicators = listOf(R.string.briefing_home_page, R.string.briefing_weather_page, R.string.briefing_agenda_slide)
+            .map { title ->
+                StandbyPageIndicator(context).apply {
+                    contentDescription = getString(title)
+                    navigation.addView(this, LinearLayout.LayoutParams(40, MATCH_PARENT))
+                }
+            }
+        slides = StandbySlides(listOf(homePage, weatherPage, agendaPage), indicators)
+
+        standbyNightTint = View(context).apply {
+            setBackgroundColor(0x30000000)
+            visibility = View.GONE
+        }
+        addView(standbyNightTint, MATCH_PARENT, MATCH_PARENT)
+        walk = StandbyMotion(listOf(panel, header, navigation))
+    }
+
+    private fun standbyWeatherPage() = FrameLayout(this).apply {
+        val hourly = briefingPanel()
+        val weekly = briefingPanel()
+        place(hourly, 35, 74, 890, 163)
+        place(weekly, 35, 247, 890, 185)
+        hourlyHeading = briefingLabel(25, true)
+        hourly.place(hourlyHeading, 18, 6, 554, 36)
+        val attribution = skyLabel("Open-Meteo", 14)
+        hourly.place(attribution, 583, 6, 100, 36)
+        refreshWeatherButton = skyLabel(getString(R.string.briefing_weather_refresh), 18, true).apply {
+            background = roundedBg(skyPanelTint, 14f)
+            visibility = View.INVISIBLE
+            setOnClickListener { refreshWeatherIfDue(force = true) }
+        }
+        hourly.place(refreshWeatherButton, 704, 6, 168, 36)
+        weeklyHeading = briefingLabel(25, true)
+        weekly.place(weeklyHeading, 18, 6, 854, 36)
+        hourlyWeather = FrameLayout(context)
+        weeklyWeather = FrameLayout(context)
+        hourly.place(hourlyWeather, 20, 44, 850, 112)
+        weekly.place(weeklyWeather, 18, 47, 854, 122)
+        noHourlyWeather = briefingLabel(22)
+        noWeeklyWeather = briefingLabel(22)
+        hourly.place(noHourlyWeather, 20, 44, 850, 112)
+        weekly.place(noWeeklyWeather, 20, 47, 850, 122)
+    }
+
+    private fun standbyAgendaPage() = FrameLayout(this).apply {
+        val today = briefingPanel()
+        val tomorrow = briefingPanel()
+        place(today, 35, 74, 439, 358)
+        place(tomorrow, 486, 74, 439, 358)
+        todayAgendaHeading = briefingLabel(25, true)
+        tomorrowAgendaHeading = briefingLabel(25, true)
+        today.place(todayAgendaHeading, 18, 12, 403, 42)
+        tomorrow.place(tomorrowAgendaHeading, 18, 12, 403, 42)
+        todayAgenda = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        tomorrowAgenda = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        today.place(agendaScroll(todayAgenda), 18, 64, 403, 281)
+        tomorrow.place(agendaScroll(tomorrowAgenda), 18, 64, 403, 281)
+    }
+
+    private fun agendaScroll(rows: LinearLayout) = ScrollView(this).apply {
+        addView(rows, MATCH_PARENT, WRAP_CONTENT)
+    }
+
+    private fun briefingPanel() = FrameLayout(this).apply {
+        background = roundedBg(skyPanelTint, 21f)
+    }
+
+    private fun standbyContextPanel() = object : FrameLayout(this) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private var tap = false
+        private var downX = 0f
+        private var downY = 0f
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    isClickable = contextRotation.canAdvance
+                    tap = isClickable
+                    downX = event.x
+                    downY = event.y
+                }
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    if (kotlin.math.abs(event.x - downX) > slop || kotlin.math.abs(event.y - downY) > slop) tap = false
+                    if (event.actionMasked == MotionEvent.ACTION_UP && tap) {
+                        tap = false
+                        val cancel = MotionEvent.obtain(event)
+                        cancel.action = MotionEvent.ACTION_CANCEL
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                        advanceStandbyContext()
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> tap = false
+            }
+            return super.dispatchTouchEvent(event)
+        }
+    }.apply {
+        background = roundedBg(skyInsetTint, 13f)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        contextContent = FrameLayout(context).apply {
+            contextHeading = briefingLabel(19, true)
+            place(contextHeading, 12, 4, 248, 23)
+            contextSwitch = skyLabel("", 16, true).apply {
+                setTextColor(briefingBlue)
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                maxLines = 1
+                setOnClickListener { advanceStandbyContext() }
+            }
+            place(contextSwitch, 268, 1, 132, 31)
+            contextMemo = briefingLabel(19)
+            contextMemoScroll = noteScroll(contextMemo).apply { isFillViewport = true }
+            place(contextMemoScroll, 12, 32, 388, 84)
+            temperatureStats = briefingLabel(16)
+            place(temperatureStats, 12, 30, 388, 21)
+            temperaturePlot = RoomTemperaturePlot(context)
+            place(temperaturePlot, 12, 56, 388, 44)
+            temperatureStart = briefingLabel(13)
+            temperatureEnd = skyLabel("", 13).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+            place(temperatureStart, 15, 104, 85, 17)
+            place(temperatureEnd, 312, 104, 85, 17)
+        }
+        addView(contextContent, MATCH_PARENT, MATCH_PARENT)
+    }
+
+    private fun advanceStandbyContext() {
+        if (!contextRotation.canAdvance) return
+        contextRotation.advance(SystemClock.uptimeMillis())
+        updateClockText()
+    }
+
+    private fun noteScroll(note: TextView) = ScrollView(this).apply {
+        note.maxLines = Int.MAX_VALUE
+        note.ellipsize = null
+        note.gravity = Gravity.TOP or Gravity.START
+        addView(note, MATCH_PARENT, WRAP_CONTENT)
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -1049,15 +1311,481 @@ class MainActivity : Activity() {
 
     private fun updateClockText() {
         if (!::clockTextView.isInitialized) return
-        val now = LocalDateTime.now()
-        val timeText = TIME_FMT.format(now)
-        val dateText = DateTimeFormatter.ofPattern(getString(R.string.standby_date_pattern), Locale.getDefault()).format(now)
+        val now = ZonedDateTime.now(standbyZone)
+        val st = EchoMuseRuntime.state.value
+        val preview = st.standbyPreview
+        val displayTime = when (preview) {
+            "standby-morning" -> now.with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY)).with(LocalTime.of(7, 35))
+            "standby-day" -> now.with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY)).with(LocalTime.of(12, 5))
+            "standby-weekend" -> now.with(TemporalAdjusters.nextOrSame(DayOfWeek.SATURDAY)).with(LocalTime.of(10, 5))
+            "standby-evening" -> now.with(LocalTime.of(18, 35))
+            "standby-night" -> now.with(LocalTime.of(22, 10))
+            "standby-late-night" -> now.with(LocalTime.of(1, 10))
+            else -> now
+        }
+        val timeText = TIME_FMT.format(displayTime)
+        val dateText = DateTimeFormatter.ofPattern(getString(R.string.standby_date_pattern), Locale.getDefault()).format(displayTime)
         if (clockTextView.text.toString() != timeText) {
             clockTextView.text = timeText
         }
         if (dateTextView.text.toString() != dateText) {
             dateTextView.text = dateText
         }
+        standbySky.showHour(displayTime.hour)
+        standbyNightTint.visibility = if (isStandbyNight(displayTime.hour)) View.VISIBLE else View.GONE
+        renderBriefing(st, displayTime, preview != null)
+    }
+
+    private fun renderBriefing(st: EchoMuseUiState, now: ZonedDateTime, preview: Boolean) {
+        val evening = now.hour >= 17
+        val today = now.toLocalDate()
+        val tomorrow = today.plusDays(1)
+        val snapshot = st.standbyAgenda?.takeIf { now.toInstant() < it.expiresAt }
+        val todayEvents = snapshot?.events?.takeIf { today in snapshot.date..snapshot.date.plusDays(1) }
+            ?.filter { it.overlaps(today) }
+        val tomorrowEvents = snapshot?.events?.takeIf { tomorrow in snapshot.date..snapshot.date.plusDays(1) }
+            ?.filter { it.overlaps(tomorrow) }
+
+        val sampleToday = getString(R.string.briefing_sample_events).lines()
+        val sampleTomorrow = getString(R.string.briefing_sample_tomorrow_events).lines()
+        todayAgendaHeading.showText(agendaHeadingFor(today))
+        tomorrowAgendaHeading.showText(agendaHeadingFor(tomorrow))
+        todayAgenda.renderAgendaRows(if (preview) sampleRows(sampleToday) else agendaRows(todayEvents))
+        tomorrowAgenda.renderAgendaRows(if (preview) sampleRows(sampleTomorrow) else agendaRows(tomorrowEvents))
+
+        val nowText = TIME_FMT.format(now)
+        val nowInstant = now.toInstant()
+        val upcomingToday = todayEvents.orEmpty().filter { !it.allDay && it.end > nowInstant }.take(2)
+        val upcomingTomorrow = tomorrowEvents.orEmpty().filterNot { it.allDay }.take(2)
+        val todayTitles = if (preview) sampleToday.filter { it.take(5) >= nowText }.take(2) else upcomingToday.map {
+            if (it.start <= nowInstant) "${getString(R.string.briefing_in_progress)}  ${it.title}" else agendaRow(it)
+        }
+        val tomorrowTitles = if (preview) sampleTomorrow.take(2) else upcomingTomorrow.map(::agendaRow)
+        val nextIsTomorrow = todayTitles.isEmpty() && tomorrowTitles.isNotEmpty()
+        val nextTitle = getString(if (nextIsTomorrow) R.string.briefing_next_tomorrow else R.string.briefing_next_event)
+        agendaHeading.showText(if (preview) getString(R.string.briefing_preview, nextTitle) else nextTitle)
+        val upcoming = (todayTitles + tomorrowTitles).take(2)
+        nextAgenda.showText(upcoming.firstOrNull() ?: getString(
+            if (todayEvents == null || tomorrowEvents == null) R.string.briefing_no_data else R.string.briefing_no_events,
+        ))
+        val secondTitle = upcoming.getOrNull(1).orEmpty()
+        secondAgenda.showText(if (todayTitles.size == 1 && secondTitle.isNotEmpty()) {
+            getString(R.string.briefing_tomorrow_item, secondTitle)
+        } else secondTitle)
+
+        val note = if (preview) getString(R.string.briefing_sample_note) else st.pinnedNotice.ifEmpty {
+            if (!st.linkConnected) st.linkStatusText else ""
+        }
+        pinnedNoticeView.showText(note)
+        (pinnedNoticeView.parent as View).visibility = if (note.isEmpty()) View.INVISIBLE else View.VISIBLE
+
+        val showWork = !evening && now.dayOfWeek.value <= 5
+        // After midnight, the next daylight period is already today's forecast.
+        val showTomorrowWeather = now.hour >= 20
+        val forecastDate = if (showTomorrowWeather) tomorrow else today
+        val forecastHour = if (isStandbyNight(now.hour)) 6 else now.plusHours(1).hour
+        val kobe = if (preview) previewWeather(now.toLocalDateTime()) else liveWeather[WeatherLocation.KOBE]
+        val osaka = if (preview) kobe?.copy(current = CurrentWeather(11.0, 3, true)) else liveWeather[WeatherLocation.OSAKA]
+        renderWeatherSummary(
+            if (showTomorrowWeather) R.string.briefing_kobe_tomorrow else R.string.briefing_kobe,
+            kobe, now.toLocalDateTime(), forecastDate.takeIf { showTomorrowWeather },
+            homeWeatherIcon, homeTemperature, homeWeather,
+        )
+        if (showWork) {
+            renderWeatherSummary(
+                R.string.briefing_osaka, osaka, now.toLocalDateTime(), null,
+                workWeatherIcon, workTemperature, workWeather,
+            )
+        } else {
+            workWeatherIcon.visibility = View.INVISIBLE
+            workTemperature.showText("")
+            workWeather.showText("")
+        }
+        val hourly = forecastHours(kobe, forecastDate.atTime(forecastHour, 0))
+        val weekly = kobe?.daily.orEmpty().filter { it.date >= forecastDate }.take(7)
+        homeForecast.visibility = if (showWork) View.GONE else View.VISIBLE
+        if (!showWork) renderHomeForecast(hourly.take(3), weekly.getOrNull(1), showTomorrowWeather)
+        val climate = if (preview) StandbyClimate(nowInstant, 20.0, ClimateMode.HEAT, 22.0)
+            else st.standbyClimate?.takeIf { it.isFresh(nowInstant) }
+        climateLabel.showText(climateText(climate))
+        renderStandbyContext(st, now, climate, preview)
+        hourlyHeading.showText(getString(
+            if (showTomorrowWeather) R.string.briefing_hourly_tomorrow else R.string.briefing_hourly,
+        ))
+        weeklyHeading.showText(getString(R.string.briefing_weekly))
+        renderHourlyWeather(hourly)
+        renderWeeklyWeather(weekly)
+        val failed = liveWeather.containsKey(WeatherLocation.KOBE) && liveWeather[WeatherLocation.KOBE] == null ||
+            showWork && liveWeather.containsKey(WeatherLocation.OSAKA) && liveWeather[WeatherLocation.OSAKA] == null
+        refreshWeatherButton.visibility = if (!preview && !weatherRefreshing && failed) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun StandbyEvent.overlaps(date: LocalDate): Boolean =
+        start < date.plusDays(1).atStartOfDay(standbyZone).toInstant() &&
+            end > date.atStartOfDay(standbyZone).toInstant()
+
+    private fun agendaRow(event: StandbyEvent): String =
+        if (event.allDay) getString(R.string.briefing_all_day, event.title)
+        else "${TIME_FMT.format(event.start.atZone(standbyZone))}  ${event.title}"
+
+    private data class AgendaRow(val text: String, val color: Int? = null)
+
+    private fun agendaHeadingFor(date: LocalDate): String {
+        val format = DateTimeFormatter.ofPattern(getString(R.string.briefing_agenda_date_pattern), Locale.getDefault())
+        return getString(R.string.briefing_agenda_date_heading, format.format(date))
+    }
+
+    private fun agendaRows(events: List<StandbyEvent>?): List<AgendaRow> = when {
+        events == null -> listOf(AgendaRow(getString(R.string.briefing_no_data)))
+        events.isEmpty() -> listOf(AgendaRow(getString(R.string.briefing_day_empty)))
+        else -> events.map { AgendaRow(agendaRow(it), it.color?.let(Color::parseColor) ?: briefingBlue) }
+    }
+
+    private fun sampleRows(titles: List<String>): List<AgendaRow> {
+        val colors = listOf(0xFF7986CB.toInt(), 0xFF33B679.toInt(), 0xFFE67C73.toInt(), 0xFFF6BF26.toInt())
+        return titles.mapIndexed { index, title -> AgendaRow(title, colors[index % colors.size]) }
+    }
+
+    private fun LinearLayout.renderAgendaRows(rows: List<AgendaRow>) {
+        if (tag == rows) return
+        tag = rows
+        removeAllViews()
+        for (row in rows) {
+            val line = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val color = row.color
+            if (color != null) {
+                val marker = View(context).apply { background = roundedBg(color, 3f) }
+                line.addView(marker, LinearLayout.LayoutParams(5, 25).apply { marginEnd = 11 })
+            }
+            val title = briefingLabel(22).apply {
+                text = row.text
+                maxLines = Int.MAX_VALUE
+                ellipsize = null
+                setPadding(0, 6, 0, 6)
+            }
+            line.addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(line, MATCH_PARENT, WRAP_CONTENT)
+        }
+    }
+
+    private fun climateText(climate: StandbyClimate?): String {
+        if (climate == null) return ""
+        val number = NumberFormat.getNumberInstance(Locale.getDefault()).apply { maximumFractionDigits = 1 }
+        val room = climate.roomC?.let { getString(R.string.briefing_room_c, number.format(it)) }
+        val mode = when (climate.mode) {
+            ClimateMode.HEAT -> R.string.briefing_heat
+            ClimateMode.COOL -> R.string.briefing_cool
+            ClimateMode.AUTO -> R.string.briefing_auto_ac
+            ClimateMode.DRY -> R.string.briefing_dry
+            ClimateMode.FAN -> R.string.briefing_fan
+            ClimateMode.OFF, null -> null
+        }
+        val ac = mode?.let {
+            val modeText = getString(it)
+            climate.setpointC?.let { setpoint ->
+                getString(R.string.briefing_ac_setpoint, modeText, number.format(setpoint))
+            } ?: modeText
+        }
+        return listOfNotNull(room, ac).joinToString("  ·  ")
+    }
+
+    private fun renderStandbyContext(
+        state: EchoMuseUiState,
+        now: ZonedDateTime,
+        climate: StandbyClimate?,
+        preview: Boolean,
+    ) {
+        val active = standbyContainer.isShown && hasWindowFocus() && slides.isHome &&
+            settingsOverlay.visibility != View.VISIBLE
+        val content = contextRotation.content(
+            now.hour, active, state.standbyPreview, standbyTouchStart != null, SystemClock.uptimeMillis(),
+        )
+        val nextLabel = contextRotation.nextContent?.let {
+            getString(when (it) {
+                StandbyContext.CHECKLIST -> R.string.briefing_switch_checklist
+                StandbyContext.PREP_NOTE -> R.string.briefing_switch_prep
+                StandbyContext.TEMPERATURE -> R.string.briefing_switch_temperature
+            })
+        }
+        val switchText = nextLabel?.let { "$it ›" }.orEmpty()
+        if (contextSwitch.text.toString() != switchText) {
+            contextSwitch.showText(switchText)
+            contextSwitch.contentDescription = nextLabel?.let { getString(R.string.briefing_switch_context, it) }
+        }
+        if (content != displayedContext) {
+            if (active && displayedContext != null) {
+                contextContent.animate().cancel()
+                contextContent.translationX = 24f
+                contextContent.alpha = 0.65f
+                contextContent.animate().translationX(0f).alpha(1f).setDuration(240).start()
+            }
+            displayedContext = content
+        }
+        val graph = content == StandbyContext.TEMPERATURE
+        val date = now.toLocalDate()
+        val carryPrepPastMidnight = now.hour < 6 && (preview || state.standbyPrepNote?.date == date)
+        contextMemoScroll.visibility = if (graph) View.GONE else View.VISIBLE
+        contextHeading.showText(getString(when (content) {
+            StandbyContext.CHECKLIST -> R.string.briefing_checklist
+            StandbyContext.PREP_NOTE -> if (carryPrepPastMidnight) R.string.briefing_prep_today else R.string.briefing_prep_note
+            StandbyContext.TEMPERATURE -> R.string.briefing_temperature_chart
+        }))
+        if (!graph) {
+            temperaturePlot.visibility = View.GONE
+            temperatureStats.showText("")
+            temperatureStart.showText("")
+            temperatureEnd.showText("")
+            val checklist = content == StandbyContext.CHECKLIST
+            val targetDate = if (checklist || carryPrepPastMidnight) date else date.plusDays(1)
+            val memo = if (checklist) state.standbyChecklist else state.standbyPrepNote
+            val text = when {
+                preview && checklist -> getString(R.string.briefing_sample_checklist)
+                preview -> getString(R.string.briefing_sample_prep_note)
+                else -> memo?.takeIf { it.date == targetDate }?.text.orEmpty()
+            }
+            if (text != contextMemo.text.toString()) contextMemoScroll.scrollTo(0, 0)
+            contextMemo.showText(text.ifEmpty { getString(R.string.briefing_no_memo) })
+            return
+        }
+
+        val instant = now.toInstant()
+        val from = instant.minus(StandbyTemperatureHistory.window)
+        val points = if (preview) sampleTemperatures(instant) else
+            state.standbyTemperatureHistory?.points.orEmpty().filter { it.time in from..instant }
+        val latest = points.lastOrNull()
+        val room = climate?.roomC?.takeIf { latest == null || climate.observedAt >= latest.time }
+            ?: latest?.celsius
+        val format = NumberFormat.getNumberInstance(Locale.getDefault()).apply { maximumFractionDigits = 1 }
+        val current = room?.let {
+            val resource = if (climate?.roomC == null && latest != null && latest.time.plusSeconds(7200) <= instant) {
+                R.string.briefing_last_temperature
+            } else R.string.briefing_current_temperature
+            getString(resource, format.format(it))
+        }
+        val summary = if (points.isEmpty()) getString(R.string.briefing_no_history) else getString(
+            R.string.briefing_temperature_extremes,
+            format.format(points.maxOf { it.celsius }),
+            format.format(points.minOf { it.celsius }),
+        )
+        temperatureStats.showText(listOfNotNull(current, summary).joinToString("  ·  "))
+        temperaturePlot.visibility = if (points.isEmpty()) View.GONE else View.VISIBLE
+        if (points.isNotEmpty()) temperaturePlot.show(points, from, instant)
+        temperatureStart.showText(if (points.isEmpty()) "" else TIME_FMT.format(from.atZone(standbyZone)))
+        temperatureEnd.showText(if (points.isEmpty()) "" else TIME_FMT.format(now))
+    }
+
+    private fun sampleTemperatures(now: Instant): List<TemperaturePoint> {
+        val end = now.truncatedTo(ChronoUnit.HOURS)
+        if (previewTemperaturePoints.lastOrNull()?.time != end) {
+            val temperatures = listOf(18.0, 18.1, 17.6, 17.8, 18.5, 19.6, 21.3, 21.8, 20.9, 20.4, 19.7, 20.0)
+            previewTemperaturePoints = temperatures.mapIndexed { index, value ->
+                TemperaturePoint(end.minus((temperatures.lastIndex - index).toLong(), ChronoUnit.HOURS), value)
+            }
+        }
+        return previewTemperaturePoints
+    }
+
+    private fun refreshWeatherIfDue(force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (weatherRefreshing || (!force && now < nextWeatherRefresh)) return
+        weatherRefreshing = true
+        nextWeatherRefresh = now + 30 * 60_000L
+        refreshWeatherButton.visibility = View.INVISIBLE
+        uiScope.launch {
+            try {
+                val kobe = async { OpenMeteo.fetch(WeatherLocation.KOBE) }
+                val osaka = async { OpenMeteo.fetch(WeatherLocation.OSAKA) }
+                liveWeather[WeatherLocation.KOBE] = kobe.await()
+                liveWeather[WeatherLocation.OSAKA] = osaka.await()
+            } finally {
+                weatherRefreshing = false
+            }
+            updateClockText()
+        }
+    }
+
+    private fun weatherUnavailable(): String = getString(
+        if (weatherRefreshing) R.string.briefing_weather_loading else R.string.briefing_weather_failed,
+    )
+
+    private fun weatherCondition(code: Int): Int = when (code) {
+        0, 1 -> R.string.briefing_sunny
+        2, 3 -> R.string.briefing_cloudy
+        45, 48 -> R.string.briefing_fog
+        51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> R.string.briefing_rain
+        71, 73, 75, 77, 85, 86 -> R.string.briefing_snow
+        95, 96, 97, 99 -> R.string.briefing_thunder
+        else -> R.string.briefing_weather_unknown
+    }
+
+    private fun weatherGlyph(code: Int, isDay: Boolean = true): WeatherGlyph = when (weatherCondition(code)) {
+        R.string.briefing_sunny -> if (isDay) WeatherGlyph.SUN else WeatherGlyph.MOON
+        R.string.briefing_rain, R.string.briefing_thunder -> WeatherGlyph.RAIN
+        R.string.briefing_snow -> WeatherGlyph.SNOW
+        else -> WeatherGlyph.CLOUD
+    }
+
+    private fun renderWeatherSummary(
+        city: Int,
+        weather: LocalWeather?,
+        now: LocalDateTime,
+        forecastDate: LocalDate?,
+        icon: WeatherIcon,
+        temperature: TextView,
+        detail: TextView,
+    ) {
+        val daily = weather?.daily?.firstOrNull { it.date == forecastDate }
+        if (weather == null || (forecastDate != null && daily == null)) {
+            icon.visibility = View.INVISIBLE
+            temperature.showText("")
+            detail.setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f)
+            detail.showText("${getString(city)}\n${weatherUnavailable()}")
+            return
+        }
+
+        val current = weather.current
+        val code = daily?.code ?: current.code
+        val chance = if (daily != null) daily.rainChance
+            else weather.hourly.firstOrNull { it.time > now }?.rainChance
+        icon.glyph = weatherGlyph(code, current.isDay)
+        icon.visibility = View.VISIBLE
+        temperature.showText(if (daily == null) "${current.temperature.roundToInt()}°" else daily.temperatures())
+        detail.setTextSize(TypedValue.COMPLEX_UNIT_PX, 17f)
+        detail.showText(getString(
+            R.string.briefing_weather_summary, getString(city), getString(weatherCondition(code)), rainPercent(chance),
+        ))
+    }
+
+    private fun DailyWeather.temperatures() = "${high.roundToInt()}° / ${low.roundToInt()}°"
+
+    private fun rainPercent(chance: Int?): String = chance?.let { "$it%" } ?: "—"
+
+    private fun forecastHours(weather: LocalWeather?, start: LocalDateTime): List<HourlyWeather> =
+        weather?.hourly.orEmpty().asSequence()
+            .filter { it.time >= start && ChronoUnit.HOURS.between(start, it.time) % 2L == 0L }
+            .take(8)
+            .toList()
+
+    private fun previewWeather(time: LocalDateTime): LocalWeather {
+        val hour = time.truncatedTo(ChronoUnit.HOURS)
+        if (sampleWeatherHour == hour) sampleWeather?.let { return it }
+        val date = time.toLocalDate()
+        val preview = LocalWeather(
+            CurrentWeather(12.0, 0, !isStandbyNight(time.hour)),
+            List(8 * 24) { index ->
+                val sampleTime = date.atStartOfDay().plusHours(index.toLong())
+                when (sampleTime.hour) {
+                    in 6..10 -> HourlyWeather(sampleTime, sampleTime.hour.toDouble(), 0, 0)
+                    in 11..14 -> HourlyWeather(sampleTime, 12.0, 3, 20)
+                    in 15..18 -> HourlyWeather(sampleTime, 9.0, 61, 70)
+                    else -> HourlyWeather(sampleTime, 5.0, 0, 0)
+                }
+            },
+            List(8) { index ->
+                val codes = listOf(0, 3, 61)
+                val rain = listOf(0, 20, 70)
+                DailyWeather(date.plusDays(index.toLong()), (12 - index % 4).toDouble(), (5 - index % 3).toDouble(),
+                    codes[index % 3], rain[index % 3])
+            },
+        )
+        sampleWeather = preview
+        sampleWeatherHour = hour
+        return preview
+    }
+
+    private fun renderHomeForecast(hours: List<HourlyWeather>, daily: DailyWeather?, tomorrow: Boolean) {
+        val message = if (hours.isEmpty()) weatherUnavailable() else ""
+        val key = listOf(hours, daily, tomorrow, message)
+        if (homeForecast.tag == key) return
+        homeForecast.tag = key
+        homeForecast.removeAllViews()
+        val heading = if (tomorrow) R.string.briefing_compact_tomorrow else R.string.briefing_compact_hourly
+        homeForecast.place(briefingLabel(15, true).apply { text = getString(heading) }, 9, 3, 182, 20)
+        if (hours.isEmpty()) {
+            val empty = briefingLabel(16).apply {
+                maxLines = 2
+                text = message
+            }
+            homeForecast.place(empty, 9, 27, 182, 69)
+        }
+        hours.forEachIndexed { index, hour ->
+            val time = TIME_FMT.format(hour.time)
+            val temp = "${hour.temperature.roundToInt()}°"
+            val rain = rainPercent(hour.rainChance)
+            val slot = forecastSlot(time, hour.code, temp, rain)
+            homeForecast.place(slot, 4 + index * 64, 24, 64, 61)
+            slot.place(forecastLabel(time, 14), 0, 0, 64, 16)
+            slot.place(WeatherIcon(this, weatherGlyph(hour.code, !isStandbyNight(hour.time.hour))), 19, 17, 26, 26)
+            slot.place(forecastLabel("$temp $rain", 14), 0, 44, 64, 17)
+        }
+        if (daily != null) {
+            val date = "${daily.date.monthValue}/${daily.date.dayOfMonth}"
+            val temp = daily.temperatures()
+            val rain = rainPercent(daily.rainChance)
+            val slot = forecastSlot(date, daily.code, temp, rain)
+            homeForecast.place(slot, 9, 88, 182, 23)
+            slot.place(WeatherIcon(this, weatherGlyph(daily.code)), 0, 1, 21, 21)
+            slot.place(briefingLabel(15).apply {
+                text = "$date  $temp  $rain"
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, 27, 0, 155, 23)
+        }
+    }
+
+    private fun forecastSlot(time: String, code: Int, temperature: String, rain: String) = FrameLayout(this).apply {
+        contentDescription = getString(
+            R.string.briefing_forecast_accessible, time, getString(weatherCondition(code)), temperature, rain,
+        )
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    private fun forecastLabel(value: String, size: Int, bold: Boolean = false) = skyLabel(value, size, bold).apply {
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun renderWeeklyWeather(days: List<DailyWeather>) {
+        noWeeklyWeather.showText(if (days.isEmpty()) weatherUnavailable() else "")
+        if (weeklyWeather.tag == days) return
+        weeklyWeather.tag = days
+        weeklyWeather.removeAllViews()
+        val weekdays = DateTimeFormatter.ofPattern("EEE", Locale.getDefault())
+        days.forEachIndexed { index, day ->
+            val date = "${day.date.monthValue}/${day.date.dayOfMonth} ${weekdays.format(day.date)}"
+            val temp = day.temperatures()
+            val rain = rainPercent(day.rainChance)
+            val slot = forecastSlot(date, day.code, temp, rain)
+            weeklyWeather.place(slot, index * 122, 0, 122, 122)
+            slot.place(forecastLabel(date, 19), 0, 0, 122, 25)
+            slot.place(WeatherIcon(this, weatherGlyph(day.code)), 39, 26, 44, 44)
+            slot.place(forecastLabel(temp, 22, true), 0, 71, 122, 27)
+            slot.place(forecastLabel(rain, 16), 0, 99, 122, 20)
+        }
+    }
+
+    private fun renderHourlyWeather(hours: List<HourlyWeather>) {
+        noHourlyWeather.showText(if (hours.isEmpty()) weatherUnavailable() else "")
+        if (hourlyWeather.tag == hours) return
+        hourlyWeather.tag = hours
+        hourlyWeather.removeAllViews()
+        hours.forEachIndexed { index, hour ->
+            val time = TIME_FMT.format(hour.time)
+            val temp = "${hour.temperature.roundToInt()}°"
+            val rain = rainPercent(hour.rainChance)
+            val slot = forecastSlot(time, hour.code, temp, rain)
+            hourlyWeather.place(slot, index * 106, 0, 106, 112)
+            slot.place(forecastLabel(time, 17), 0, 0, 106, 22)
+            slot.place(WeatherIcon(this, weatherGlyph(hour.code, !isStandbyNight(hour.time.hour))), 32, 23, 42, 42)
+            slot.place(forecastLabel(temp, 21, true), 0, 66, 106, 24)
+            slot.place(forecastLabel(rain, 15), 0, 90, 106, 19)
+        }
+    }
+
+    private fun TextView.showText(value: String) {
+        if (text.toString() != value) text = value
+        visibility = if (value.isEmpty()) View.INVISIBLE else View.VISIBLE
     }
 
     private fun scheduleAutoScrollResume() {
@@ -1161,20 +1889,10 @@ class MainActivity : Activity() {
         val muted = st.hardwareMicMuted
         val blocked = muted && st.errorSeverity == ErrorSeverity.NONE
         standbyPrimaryCard.isEnabled = !blocked
-        talk.isEnabled = !blocked
-        val action = when (st.errorSeverity) {
+        standbyPrimaryCard.contentDescription = when (st.errorSeverity) {
             ErrorSeverity.AUTH_REQUIRED -> getString(R.string.standby_action_repair)
             ErrorSeverity.NETWORK_WARNING -> getString(R.string.standby_action_reconnect)
-            else -> if (blocked) getString(R.string.standby_action_unmute_top) else getString(R.string.standby_action_tap_to_talk)
-        }
-        if (talk.text != action) {
-            talk.text = action
-            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 16 else 96
-            talk.setPadding(inset, 0, inset, 0)
-            talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 37f)
-            talk.setTextColor(if (blocked) Color.WHITE else ink)
-            if (blocked || st.errorSeverity != ErrorSeverity.NONE) talk.setCompoundDrawables(null, null, null, null)
-            else talk.icon(R.drawable.ic_mic, 30, ink)
+            else -> getString(if (blocked) R.string.standby_action_unmute_top else R.string.cd_talk_with_muse)
         }
         if (micState.tag != muted) {
             micState.tag = muted
@@ -1182,7 +1900,7 @@ class MainActivity : Activity() {
             micState.contentDescription = if (muted) getString(R.string.cd_mic_off) else getString(R.string.cd_mic_on)
             micState.setTextColor(0xFFFF949A.toInt())
             micState.icon(if (muted) R.drawable.ic_muted else R.drawable.ic_mic, 25,
-                if (muted) 0xFFFF949A.toInt() else mint)
+                if (muted) 0xFFFF949A.toInt() else briefingBlue)
         }
         val mode = EchoMuseRuntime.nightDisplay.state.value.settings.mode
         if (standbyNightBtn.tag != mode) {
@@ -1194,7 +1912,7 @@ class MainActivity : Activity() {
             }, 26)
             standbyNightBtn.contentDescription = dimModeLabel(mode)
         }
-        pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
+        updateClockText()
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
         if (hasAvatar) {
@@ -1214,7 +1932,7 @@ class MainActivity : Activity() {
             standbyAvatarVideo.visibility = View.GONE
             standbyAvatarImage.visibility = View.GONE
             standbyPrimaryTitle.text = st.errorMessage.ifEmpty { st.museName } +
-                if (st.errorSeverity == ErrorSeverity.NETWORK_WARNING) getString(R.string.standby_long_press_wifi) else ""
+                if (st.errorSeverity == ErrorSeverity.NETWORK_WARNING) "\n" + getString(R.string.standby_long_press_wifi) else ""
             standbyPrimaryCard.setOnClickListener {
                 when (st.errorSeverity) {
                     ErrorSeverity.AUTH_REQUIRED -> EchoMuseRuntime.openSetupStep(2)

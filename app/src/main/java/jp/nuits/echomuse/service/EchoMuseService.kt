@@ -137,6 +137,12 @@ data class EchoMuseUiState(
     val transcriptText: String = "",
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
+    val standbyAgenda: StandbyAgenda? = null,
+    val standbyClimate: StandbyClimate? = null,
+    val standbyChecklist: StandbyMemo? = null,
+    val standbyPrepNote: StandbyMemo? = null,
+    val standbyTemperatureHistory: StandbyTemperatureHistory? = null,
+    val standbyPreview: String? = null,
     val videoCallEnabled: Boolean = false,
     val avatarAssets: AvatarAssets = AvatarAssets(),
     val liveVideoActive: Boolean = false,
@@ -379,6 +385,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Changing the destination keeps the live call in its original chat. Tell the user to end the call and say "Hey Muse" or tap to start the next one. The selection persists. History is not copied.
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
+- Supports `display.agenda` to replace the two-day standby agenda with events from the owner's calendar.
+- Supports `display.climate` to show the latest room temperature and air-conditioner state on standby.
+- Supports `display.checklist`, `display.prep_note`, and `display.temperature_history` for the time-based Home panel.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
 - Use `audio.set_volume` for media volume and `display.set_brightness` for daytime system brightness. Both take an integer percent (0-100).
 - Use `display.set_night_mode` for auto/night/day or to adjust night_percent (lower is darker). If asked to use the room's current light as a reference, read ambient_lux from `display.status` and adjust dark_lux and bright_lux, keeping dark_lux below bright_lux. A null reading cannot be used as a reference.
@@ -522,6 +531,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     prev.avatarAssets
                 },
                 pinnedNotice = if (sameOwner) prev.pinnedNotice else "",
+                standbyAgenda = if (sameOwner) prev.standbyAgenda else null,
+                standbyClimate = if (sameOwner) prev.standbyClimate else null,
+                standbyChecklist = if (sameOwner) prev.standbyChecklist else null,
+                standbyPrepNote = if (sameOwner) prev.standbyPrepNote else null,
+                standbyTemperatureHistory = if (sameOwner) prev.standbyTemperatureHistory else null,
                 transcriptText = if (sameOwner) prev.transcriptText else "",
                 linkStatusText = if (pairing == null) {
                     s(R.string.status_unpaired, "Unpaired")
@@ -763,11 +777,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     fun applyUiPreview(mode: String) {
         when (mode) {
-            "standby" -> {
+            "standby", "standby-morning", "standby-day", "standby-weekend",
+            "standby-evening", "standby-night", "standby-late-night" -> {
                 hangupCall("ui_preview")
                 _state.update {
                     it.copy(
                         hasSdkToken = true,
+                        standbyPreview = mode.takeUnless { it == "standby" },
                         isPaired = true,
                         linkConnected = true,
                         linkStatusText = sf(R.string.status_connected, "%1\$s connected", "Muse"),
@@ -800,6 +816,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         hangupSeconds = 0,
                         transcriptText = "",
                         setupOverrideStep = null,
+                        standbyPreview = null,
                         errorSeverity = ErrorSeverity.NONE,
                         errorMessage = "",
                     )
@@ -1604,6 +1621,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         diskAvatar
                     },
                     pinnedNotice = if (sameOwner) prev.pinnedNotice else "",
+                    standbyAgenda = if (sameOwner) prev.standbyAgenda else null,
+                    standbyClimate = if (sameOwner) prev.standbyClimate else null,
+                    standbyChecklist = if (sameOwner) prev.standbyChecklist else null,
+                    standbyPrepNote = if (sameOwner) prev.standbyPrepNote else null,
+                    standbyTemperatureHistory = if (sameOwner) prev.standbyTemperatureHistory else null,
                     transcriptText = if (sameOwner) prev.transcriptText else "",
                     errorSeverity = ErrorSeverity.NONE,
                     errorMessage = "",
@@ -1827,6 +1849,11 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 avatarAssets = AvatarAssets(),
                 museName = "Muse",
                 pinnedNotice = "",
+                standbyAgenda = null,
+                standbyClimate = null,
+                standbyChecklist = null,
+                standbyPrepNote = null,
+                standbyTemperatureHistory = null,
                 transcriptText = "",
                 setupOverrideStep = if (s.hasSdkToken) 2 else 1,
                 errorSeverity = ErrorSeverity.AUTH_REQUIRED,
@@ -1931,12 +1958,58 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val percentParam = mapOf(
             "percent" to Parameter(JsonType.INTEGER, "Absolute percentage from 0 to 100 inclusive."),
         )
+        val memoText = Parameter(JsonType.STRING, "Text, up to 200 characters. Send an empty string to clear it.")
         return listOf(
             session.soundPlayCommand(player),
             Command(
                 name = "echomuse.health",
                 description = "Report muse-gadget-android sdk_version, uptime, JVM memory usage, and Hey Muse wake-word status on Echo Show 5.",
             ) { params -> invokeGuarded("echomuse.health", params) },
+            Command(
+                name = "display.agenda",
+                description = "Replace the complete two-day Asia/Tokyo agenda. Include only the owner's calendar; send an empty array for no events.",
+                required = mapOf(
+                    "date" to Parameter(JsonType.STRING, "First date (YYYY-MM-DD in Asia/Tokyo)."),
+                    "fetched_at" to Parameter(JsonType.STRING, "When this snapshot was fetched, ISO 8601 with offset."),
+                    "expires_at" to Parameter(JsonType.STRING, "When to stop displaying it, ISO 8601 with offset."),
+                    "events" to Parameter(JsonType.ARRAY, "Objects with title, start and exclusive end (ISO 8601 with offset), optional boolean all_day, and optional #RRGGBB color."),
+                ),
+            ) { params -> invokeGuarded("display.agenda", params) },
+            Command(
+                name = "display.climate",
+                description = "Replace the standby climate snapshot. Send only known values; the snapshot expires after two hours.",
+                required = mapOf(
+                    "observed_at" to Parameter(JsonType.STRING, "Observation timestamp, ISO 8601 with offset."),
+                ),
+                optional = mapOf(
+                    "room_c" to Parameter(JsonType.NUMBER, "Observed room temperature in Celsius."),
+                    "ac_mode" to Parameter(JsonType.STRING, "off, heat, cool, auto, dry, or fan."),
+                    "setpoint_c" to Parameter(JsonType.NUMBER, "Air conditioner setpoint in Celsius, when known."),
+                ),
+            ) { params -> invokeGuarded("display.climate", params) },
+            Command(
+                name = "display.checklist",
+                description = "Set or clear the morning packing and clothing memo for today in Japan.",
+                required = mapOf(
+                    "date" to Parameter(JsonType.STRING, "Today's date, YYYY-MM-DD in Asia/Tokyo."),
+                    "text" to memoText,
+                ),
+            ) { params -> invokeGuarded("display.checklist", params) },
+            Command(
+                name = "display.prep_note",
+                description = "Set or clear the evening preparation memo for tomorrow in Japan.",
+                required = mapOf(
+                    "date" to Parameter(JsonType.STRING, "Tomorrow's target date, YYYY-MM-DD in Asia/Tokyo."),
+                    "text" to memoText,
+                ),
+            ) { params -> invokeGuarded("display.prep_note", params) },
+            Command(
+                name = "display.temperature_history",
+                description = "Replace the 12-hour room temperature history on standby.",
+                required = mapOf(
+                    "points" to Parameter(JsonType.ARRAY, "1–720 objects with at (ISO 8601 timestamp with offset) and room_c (number in Celsius)."),
+                ),
+            ) { params -> invokeGuarded("display.temperature_history", params) },
             Command(
                 name = "display.card",
                 description = "Show or clear a short text note on the Echo Show 5 ambient standby display.",
