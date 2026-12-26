@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.SystemClock
 import android.provider.Settings
+import java.io.IOException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -17,6 +18,7 @@ internal class DeviceCommandHandler(
     private val store: () -> GadgetStateStore?,
     private val appContext: () -> Context?,
     private val closeSoundPlayer: () -> Unit,
+    private val nightDisplay: () -> NightDisplay?,
 ) {
     private fun GadgetStateStore.matchesPairing(owner: String) = loadPairing()?.pairingId == owner
 
@@ -27,6 +29,25 @@ internal class DeviceCommandHandler(
         onBeforeStateUpdateForTest: (() -> Unit)? = null,
     ): JSONObject {
         return when (name) {
+            "display.status", "display.set_night_mode" -> {
+                if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {
+                    throw CommandFailure("unpaired", "unpaired")
+                }
+                val display = nightDisplay() ?: throw CommandFailure("unavailable", "device unavailable")
+                if (name == "display.status") display.state.value.toJson()
+                else {
+                    val updated = try {
+                        display.update(params)
+                    } catch (_: IllegalArgumentException) {
+                        throw CommandFailure("invalid_params", "Specify valid night settings with dark_lux below bright_lux")
+                    } catch (_: IOException) {
+                        throw CommandFailure("storage_error", "Could not save night settings")
+                    } catch (_: SecurityException) {
+                        throw CommandFailure("storage_error", "Could not save night settings")
+                    }
+                    updated.toJson()
+                }
+            }
             in MediaControls.descriptions -> {
                 if (ownerKey == null || store()?.matchesPairing(ownerKey) != true) {
                     throw CommandFailure("unpaired", "unpaired")
@@ -65,8 +86,12 @@ internal class DeviceCommandHandler(
                     if (!Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, level) ||
                         !Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
                     ) throw CommandFailure("failed", "could not set manual brightness")
+                    val display = nightDisplay()?.state?.value
+                    val nightActive = display?.nightActive ?: false
                     payload.put("percent", value.toInt()).put("level", level)
-                        .put("night_dim_enabled", _state.value.nightDimEnabled)
+                        .put("night_dim_enabled", nightActive)
+                        .put("mode", display?.settings?.mode?.key ?: DimMode.AUTO.key)
+                        .put("night_active", nightActive)
                 }
                 payload
             }

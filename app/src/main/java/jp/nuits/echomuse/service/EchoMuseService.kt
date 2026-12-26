@@ -137,7 +137,6 @@ data class EchoMuseUiState(
     val transcriptText: String = "",
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
-    val nightDimEnabled: Boolean = false,
     val videoCallEnabled: Boolean = false,
     val avatarAssets: AvatarAssets = AvatarAssets(),
     val liveVideoActive: Boolean = false,
@@ -364,6 +363,10 @@ object EchoMuseRuntime {
     private fun isCallGenActive(gen: Long): Boolean =
         gen != 0L && activeCallGen == gen
 
+    @Volatile
+    internal lateinit var nightDisplay: NightDisplay
+        private set
+
     private fun deviceGuide(firstMsg: String): String = """# Amazon Echo Show 5 (2nd Gen)
 
 A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x480 touchscreen, dual-microphone array, speaker, and local Hey Muse wake-word detection.
@@ -377,7 +380,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 - Supports `echomuse.health` to inspect `sdk_version`, uptime, memory, and wake-word status.
 - Supports `display.card` to pin or clear a short reminder or status note on the ambient clock screen.
 - Supports `sound.play` to play an MP3 file stored on this VM (up to 512 KiB and 30 seconds).
-- Use `audio.set_volume` for media volume and `display.set_brightness` for system brightness. Both take an integer percent (0-100).
+- Use `audio.set_volume` for media volume and `display.set_brightness` for daytime system brightness. Both take an integer percent (0-100).
+- Use `display.set_night_mode` for auto/night/day or to adjust night_percent (lower is darker). If asked to use the room's current light as a reference, read ambient_lux from `display.status` and adjust dark_lux and bright_lux, keeping dark_lux below bright_lux. A null reading cannot be used as a reference.
 - Use `media.play`, `media.pause`, `media.next`, `media.previous`, and `media.now_playing` for the active Android media player. Use pause for stop requests. These commands cannot launch a player.
 - On permission_required, explain the requested access and ask the user to allow it and return to Echo Muse. On permission_pending, wait for the user. Do not repeat the command or claim success. The device retries once on return and displays the result locally."""
 
@@ -385,6 +389,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val ctx = context.applicationContext
         synchronized(this) {
             if (appContext == null) {
+                nightDisplay = createNightDisplay(ctx)
                 appContext = ctx
                 val dir = File(ctx.filesDir, "musegadget")
                 storeDir = dir
@@ -566,10 +571,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (_state.value.wakeSensitivity == next) return
         _state.update { it.copy(wakeSensitivity = next) }
         capture.restartAudioLoop()
-    }
-
-    fun toggleNightDim() {
-        _state.update { it.copy(nightDimEnabled = !it.nightDimEnabled) }
     }
 
     fun startBlePairing(timeoutSec: Int = 600, force: Boolean = false) {
@@ -1950,9 +1951,23 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             ) { params -> invokeGuarded("audio.set_volume", params) },
             Command(
                 name = "display.set_brightness",
-                description = "Set manual system brightness. Zero means minimum, not screen off. Night dim still overrides brightness outside calls.",
+                description = "Set daytime system brightness. Zero means minimum, not screen off. Night dim uses a separate brightness.",
                 required = percentParam,
             ) { params -> invokeGuarded("display.set_brightness", params) },
+            Command(
+                name = "display.status",
+                description = "Read dim mode, night state, current ambient lux, and night dim settings.",
+            ) { params -> invokeGuarded("display.status", params) },
+            Command(
+                name = "display.set_night_mode",
+                description = "Update one or more night dim settings. dark_lux must be below bright_lux.",
+                optional = mapOf(
+                    "mode" to Parameter(JsonType.STRING, "auto (light sensor), night (always dim), or day (never dim)."),
+                    "night_percent" to Parameter(JsonType.INTEGER, "Night brightness from 0 (darkest) to 100."),
+                    "dark_lux" to Parameter(JsonType.INTEGER, "Enter night mode at or below this lux in auto."),
+                    "bright_lux" to Parameter(JsonType.INTEGER, "Return to daytime at or above this lux (1 to 10000) in auto."),
+                ),
+            ) { params -> invokeGuarded("display.set_night_mode", params) },
         ) + chatCommands(session, ownerKey) + MediaControls.descriptions.map { (name, description) ->
             Command(name = name, description = description) { params -> invokeGuarded(name, params) }
         }
@@ -1977,7 +1992,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    private val deviceCommands = DeviceCommandHandler(_state, { store }, { appContext }, ::closeSoundPlayer)
+    private val deviceCommands = DeviceCommandHandler(_state, { store }, { appContext }, ::closeSoundPlayer) {
+        if (::nightDisplay.isInitialized) nightDisplay else null
+    }
 
     internal fun executeDeviceCommand(
         name: String,

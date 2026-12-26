@@ -52,6 +52,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.IOException
+import jp.nuits.echomuse.service.DimMode
 import jp.nuits.echomuse.service.ChatAction
 import jp.nuits.echomuse.service.ChatTargets
 import jp.nuits.muse.protocol.CommandFailure
@@ -62,6 +64,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -341,7 +346,9 @@ class MainActivity : Activity() {
         requestRuntimePermissionsIfNeeded()
 
         uiScope.launch {
-            EchoMuseRuntime.state.collect { st ->
+            val dimChanges = EchoMuseRuntime.nightDisplay.state
+                .map { it.settings to it.nightActive }.distinctUntilChanged()
+            EchoMuseRuntime.state.combine(dimChanges) { st, _ -> st }.collect { st ->
                 renderState(st)
             }
         }
@@ -349,7 +356,7 @@ class MainActivity : Activity() {
             while (isActive) {
                 updateClockText()
                 walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
-                    EchoMuseRuntime.state.value.nightDimEnabled)
+                    EchoMuseRuntime.nightDisplay.state.value.nightActive)
                 delay(1000L)
             }
         }
@@ -529,7 +536,7 @@ class MainActivity : Activity() {
 
         perimeterView = PerimeterFrameView(this)
         dimScrimView = View(this).apply {
-            setBackgroundColor(0x66000000)
+            setBackgroundColor(Color.BLACK)
             visibility = View.GONE
             isClickable = false
         }
@@ -638,7 +645,7 @@ class MainActivity : Activity() {
             addView(micState)
         }
         panel.place(brand, 40, 28, 310, 54)
-        standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) { EchoMuseRuntime.toggleNightDim() }
+        standbyNightBtn = roundButton(R.drawable.ic_dim_auto, getString(R.string.cd_auto_dim)) { cycleDimMode() }
         panel.place(standbyNightBtn, 356, 28, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
             walk.stop()
@@ -1063,7 +1070,29 @@ class MainActivity : Activity() {
         }
     }
 
-    private var lastAppliedDimBrightness: Boolean? = null
+    private fun dimModeLabel(mode: DimMode) = getString(when (mode) {
+        DimMode.AUTO -> R.string.cd_auto_dim
+        DimMode.NIGHT -> R.string.cd_night_mode
+        DimMode.DAY -> R.string.cd_normal_brightness
+    })
+
+    private fun cycleDimMode() {
+        standbyNightBtn.isEnabled = false
+        uiScope.launch {
+            val message = try {
+                val updated = withContext(Dispatchers.IO) { EchoMuseRuntime.nightDisplay.cycle() }
+                dimModeLabel(updated.settings.mode)
+            } catch (_: IOException) {
+                getString(R.string.dim_save_error)
+            } catch (_: SecurityException) {
+                getString(R.string.dim_save_error)
+            } finally {
+                standbyNightBtn.isEnabled = true
+            }
+            Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private var lastRenderedStage: ScreenStage? = null
 
     private fun renderState(st: EchoMuseUiState) {
@@ -1080,12 +1109,13 @@ class MainActivity : Activity() {
                 lastLiveVideoH = 0
             }
         }
-        val applyLowBrightness = st.nightDimEnabled && stage != ScreenStage.CALL
-        dimScrimView.visibility = if (applyLowBrightness) View.VISIBLE else View.GONE
-        if (lastAppliedDimBrightness != applyLowBrightness) {
-            lastAppliedDimBrightness = applyLowBrightness
-            val lp = window.attributes
-            lp.screenBrightness = if (applyLowBrightness) 0.02f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        val dim = EchoMuseRuntime.nightDisplay.state.value
+        val levels = dim.levels(stage == ScreenStage.CALL)
+        dimScrimView.alpha = levels.opacity
+        dimScrimView.visibility = if (levels.opacity > 0f) View.VISIBLE else View.GONE
+        val lp = window.attributes
+        if (lp.screenBrightness != levels.brightness) {
+            lp.screenBrightness = levels.brightness
             window.attributes = lp
         }
 
@@ -1099,7 +1129,7 @@ class MainActivity : Activity() {
             st.errorSeverity == ErrorSeverity.NETWORK_WARNING -> PerimeterFrameView.SignalMode.WARNING
             else -> PerimeterFrameView.SignalMode.OFF
         }
-        perimeterView.setSignal(sig, applyLowBrightness)
+        perimeterView.setSignal(sig, levels.opacity > 0f)
         perimeterView.setCountdown(if (sig == PerimeterFrameView.SignalMode.LISTENING) st.hangupSeconds else 0)
 
         val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
@@ -1154,10 +1184,15 @@ class MainActivity : Activity() {
             micState.icon(if (muted) R.drawable.ic_muted else R.drawable.ic_mic, 25,
                 if (muted) 0xFFFF949A.toInt() else mint)
         }
-        if (standbyNightBtn.tag != st.nightDimEnabled) {
-            standbyNightBtn.tag = st.nightDimEnabled
-            standbyNightBtn.icon(if (st.nightDimEnabled) R.drawable.ic_sun else R.drawable.ic_moon, 26)
-            standbyNightBtn.contentDescription = if (st.nightDimEnabled) getString(R.string.cd_normal_brightness) else getString(R.string.cd_night_mode)
+        val mode = EchoMuseRuntime.nightDisplay.state.value.settings.mode
+        if (standbyNightBtn.tag != mode) {
+            standbyNightBtn.tag = mode
+            standbyNightBtn.icon(when (mode) {
+                DimMode.AUTO -> R.drawable.ic_dim_auto
+                DimMode.NIGHT -> R.drawable.ic_moon
+                DimMode.DAY -> R.drawable.ic_sun
+            }, 26)
+            standbyNightBtn.contentDescription = dimModeLabel(mode)
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
