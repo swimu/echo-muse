@@ -67,7 +67,9 @@
     <string name="standby_date_pattern">M月d日　EEEE</string>
     <string name="cd_settings">設定</string>
     <string name="cd_night_mode">夜間モード</string>
-    <string name="cd_normal_brightness">通常の明るさ</string>
+    <string name="cd_normal_brightness">日中モード</string>
+    <string name="cd_auto_dim">自動調光</string>
+    <string name="dim_save_error">夜間設定を保存できませんでした</string>
     <string name="cd_talk_with_muse">Muse と話す</string>
     <string name="cd_back_to_standby">待機へ戻る</string>
     <string name="cd_close">閉じる</string>
