@@ -240,4 +240,24 @@
     <string name="briefing_dry">Dry</string>
     <string name="briefing_fan">Fan</string>
     <string name="briefing_ac_setpoint">%1$s · set to %2$s°C</string>
+    <string name="wake_test_title">Hey Muse sensitivity</string>
+    <string name="wake_test_save">Save</string>
+    <string name="wake_test_no_call">Testing won’t start a call.</string>
+    <string name="wake_test_start">Start test</string>
+    <string name="wake_test_retry">Try again</string>
+    <string name="wake_test_preset">Sensitivity</string>
+    <string name="wake_test_threshold">Detection line</string>
+    <string name="wake_test_threshold_value">Detection line  %1$s</string>
+    <string name="wake_test_lower">Lower detection line</string>
+    <string name="wake_test_raise">Raise detection line</string>
+    <string name="wake_test_hint">A lower detection line picks up quieter scores, but may trigger more often by mistake.</string>
+    <string name="wake_test_no_permission">Microphone permission needed</string>
+    <string name="wake_test_muted">Microphone is muted</string>
+    <string name="wake_test_detected">Hey Muse detected</string>
+    <string name="wake_test_not_detected">No detection</string>
+    <string name="wake_test_listening">Say “Hey Muse”</string>
+    <string name="wake_test_ready">Test your sensitivity</string>
+    <string name="wake_test_auto">Auto</string>
+    <string name="wake_test_score">Detection score  %1$.4f</string>
+    <string name="wake_test_peak">Instant peak  %1$.3f</string>
 </resources>
