@@ -82,6 +82,9 @@ import jp.nuits.echomuse.service.ScreenStage
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
 import jp.nuits.muse.wakeword.WakeSensitivity
+import jp.nuits.echomuse.service.WakeTest
+import jp.nuits.echomuse.service.WakeTestAttempt
+import jp.nuits.echomuse.service.WakeTuning
 import jp.nuits.echomuse.service.standbyZone
 import jp.nuits.echomuse.service.standbyDate
 import jp.nuits.echomuse.service.showsOsakaWeather
@@ -395,7 +398,9 @@ class MainActivity : Activity() {
     private lateinit var chatLabel: TextView
     private var chatDialog: AlertDialog? = null
     private lateinit var modeButtons: List<TextView>
-    private lateinit var sensitivityButtons: Map<WakeSensitivity, TextView>
+    private lateinit var sensitivityButton: TextView
+    private var wakeTestPage: FrameLayout? = null
+    private var wakeTestTimeout: Job? = null
 
     private var userScrolledUp = false
     private var lastAutoScrollResetJob: Job? = null
@@ -524,6 +529,10 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (wakeTestPage != null) {
+            closeWakeTest()
+            return
+        }
         if (::settingsOverlay.isInitialized && settingsOverlay.visibility == View.VISIBLE) {
             settingsOverlay.visibility = View.GONE
             return
@@ -550,6 +559,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        closeWakeTest()
         EchoMuseRuntime.commandPermissions.openSettings = null
         resumed = false
         super.onPause()
@@ -1191,14 +1201,10 @@ class MainActivity : Activity() {
             setOnClickListener { EchoMuseRuntime.setWakeWordEnabled(isChecked) }
         }
         row(getString(R.string.settings_row_wake), 210).addView(wakeSwitch, 80, 60)
-        val sensitivity = row(getString(R.string.settings_row_sensitivity), 274)
-        sensitivityButtons = mapOf(
-            WakeSensitivity.LOW to getString(R.string.settings_sensitivity_low),
-            WakeSensitivity.DEFAULT to getString(R.string.settings_sensitivity_default),
-            WakeSensitivity.HIGH to getString(R.string.settings_sensitivity_high),
-        ).mapValues { (level, name) ->
-            sensitivity.option(name) { EchoMuseRuntime.setWakeSensitivity(level) }
+        val sensitivity = row(getString(R.string.settings_row_sensitivity), 274).apply {
+            setOnClickListener { openWakeTest() }
         }
+        sensitivityButton = sensitivity.option("") { openWakeTest() }
         val pairing = row(getString(R.string.settings_row_pairing), 338)
         pairStatus = label("", 17).apply { setTextColor(0xFFB4C1DF.toInt()) }
         pairing.addView(pairStatus)
@@ -1213,6 +1219,151 @@ class MainActivity : Activity() {
             overlay.visibility = View.GONE
             showTokenInputDialog()
         }
+    }
+
+    private fun wakePresetLabel(preset: WakeSensitivity) = when (preset) {
+        WakeSensitivity.LOW -> R.string.settings_sensitivity_low
+        WakeSensitivity.DEFAULT -> R.string.settings_sensitivity_default
+        WakeSensitivity.HIGH -> R.string.settings_sensitivity_high
+    }
+
+    private fun wakeThresholdLabel(percent: Int) = "%.2f".format(percent / 100f)
+
+    private fun closeWakeTest() {
+        val page = wakeTestPage ?: return
+        wakeTestPage = null
+        wakeTestTimeout?.cancel()
+        wakeTestTimeout = null
+        rootFrame.removeView(page)
+        EchoMuseRuntime.setWakeTest(null)
+    }
+
+    private fun openWakeTest() {
+        if (wakeTestPage != null) return
+        var draft = EchoMuseRuntime.state.value.wakeTuning
+        val page = FrameLayout(this).apply {
+            setBackgroundColor(0xFF0D1426.toInt())
+            isClickable = true
+        }
+        wakeTestPage = page
+        EchoMuseRuntime.setWakeTest(WakeTest(draft))
+
+        val panelColor = 0xFF243451.toInt()
+        val amber = 0xFFFFCE83.toInt()
+        fun FrameLayout.panel(x: Int, y: Int, w: Int, h: Int) = FrameLayout(context).also {
+            it.background = roundedBg(panelColor, 22f)
+            place(it, x, y, w, h)
+        }
+        fun caption(value: String, size: Int, color: Int = Color.WHITE) = label(value, size).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(color)
+        }
+        fun action(value: String, primary: Boolean = false, click: () -> Unit) = label(value, 20, true).apply {
+            background = if (primary) roundedBg(mint, 26f) else roundedBg(0xFF405573.toInt(), 24f)
+            if (primary) setTextColor(ink)
+            setOnClickListener { click() }
+        }
+
+        page.place(action("‹") { closeWakeTest() }.apply {
+            contentDescription = getString(R.string.cd_close)
+        }, 40, 12, 54, 52)
+        page.place(caption(getString(R.string.wake_test_title), 30).apply {
+            typeface = Typeface.DEFAULT_BOLD
+        }, 112, 12, 660, 52)
+        page.place(action(getString(R.string.wake_test_save), primary = true) {
+            EchoMuseRuntime.saveWakeTuning(draft)
+            closeWakeTest()
+        }, 808, 12, 112, 52)
+
+        val trial = page.panel(20, 76, 376, 236)
+        val status = caption("", 24, mint)
+        trial.place(status, 20, 18, 336, 50)
+        trial.place(caption(getString(R.string.wake_test_no_call), 17), 20, 77, 336, 40)
+        val retry = action(getString(R.string.wake_test_start)) {
+            wakeTestTimeout?.cancel()
+            val attempt = WakeTestAttempt(draft)
+            EchoMuseRuntime.setWakeTest(WakeTest(draft, attempt = attempt))
+            wakeTestTimeout = uiScope.launch {
+                delay(5_000L)
+                EchoMuseRuntime.finishWakeTest(attempt)
+            }
+        }
+        trial.place(retry, 78, 149, 220, 58)
+
+        val scores = page.panel(408, 76, 532, 236)
+        val score = caption("", 20, mint)
+        val peak = label("", 17)
+        val chart = WakeScoreChart(this)
+        scores.place(score, 20, 8, 278, 46)
+        val line = label("", 18).apply { setTextColor(amber); gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        scores.place(line, 275, 8, 237, 46)
+        scores.place(chart, 25, 62, 482, 118)
+        scores.place(peak, 20, 188, 492, 34)
+
+        val controls = page.panel(20, 324, 920, 136)
+        val value = label("", 24, true)
+        fun change(next: WakeTuning) {
+            if (next == draft) return
+            draft = next
+            wakeTestTimeout?.cancel()
+            EchoMuseRuntime.setWakeTest(WakeTest(draft))
+        }
+        controls.place(caption(getString(R.string.wake_test_preset), 22, mint), 20, 18, 120, 54)
+        val presets = WakeSensitivity.entries.associateWith { preset ->
+            action(getString(wakePresetLabel(preset))) { change(WakeTuning(preset)) }.also {
+                controls.place(it, 144 + preset.ordinal * 108, 20, 96, 52)
+            }
+        }
+        controls.place(caption(getString(R.string.wake_test_threshold), 20, mint), 506, 18, 170, 54)
+        for ((step, x) in listOf(-1 to 684, 1 to 844)) {
+            controls.place(action(if (step < 0) "−" else "+") {
+                val threshold = ((draft.thresholdPercent ?: 22) + step).coerceIn(1, 99)
+                change(draft.copy(thresholdPercent = threshold))
+            }.apply {
+                contentDescription = getString(if (step < 0) R.string.wake_test_lower else R.string.wake_test_raise)
+            }, x, 18, 56, 56)
+        }
+        controls.place(value, 740, 18, 104, 56)
+        controls.place(caption(getString(R.string.wake_test_hint), 17), 20, 82, 880, 42)
+
+        val renderJob = uiScope.launch {
+            EchoMuseRuntime.state.collect { state ->
+                val test = state.wakeTest ?: return@collect
+                val statusText = when {
+                    !state.hasMicPermission -> R.string.wake_test_no_permission
+                    state.hardwareMicMuted -> R.string.wake_test_muted
+                    test.detected -> R.string.wake_test_detected
+                    test.finished -> R.string.wake_test_not_detected
+                    test.attempt != null -> R.string.wake_test_listening
+                    else -> R.string.wake_test_ready
+                }
+                status.setText(statusText)
+                status.setTextColor(if (test.detected || !test.finished) mint else amber)
+                retry.isEnabled = state.hasMicPermission && (test.attempt == null || test.finished)
+                retry.alpha = if (retry.isEnabled) 1f else 0.5f
+                retry.setText(if (test.finished) R.string.wake_test_retry else R.string.wake_test_start)
+                val thresholdText = draft.thresholdPercent?.let(::wakeThresholdLabel)
+                    ?: getString(R.string.wake_test_auto)
+                value.text = thresholdText
+                line.text = getString(R.string.wake_test_threshold_value, thresholdText)
+                score.text = getString(R.string.wake_test_score, test.samples.maxOrNull() ?: 0f)
+                peak.text = getString(R.string.wake_test_peak, test.peak)
+                chart.update(test.samples, draft.threshold)
+                presets.forEach { (preset, button) ->
+                    val selected = draft.preset == preset && draft.thresholdPercent == null
+                    if (button.isSelected != selected) {
+                        button.isSelected = selected
+                        button.background = roundedBg(if (selected) mint else 0xFF405573.toInt(), 24f)
+                        button.setTextColor(if (selected) ink else Color.WHITE)
+                    }
+                }
+            }
+        }
+        page.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) = renderJob.cancel()
+        })
+        rootFrame.addView(page, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
 
     private fun AlertDialog.Builder.showChatDialog() {
@@ -1864,6 +2015,7 @@ class MainActivity : Activity() {
 
     private fun renderState(st: EchoMuseUiState) {
         val stage = st.effectiveStage
+        if (stage != ScreenStage.STANDBY) closeWakeTest()
         if (stage != ScreenStage.STANDBY || !st.isPaired) chatDialog?.dismiss()
         if (stage != lastRenderedStage) {
             lastRenderedStage = stage
@@ -2130,7 +2282,8 @@ class MainActivity : Activity() {
         }
         chatButton.isEnabled = st.isPaired && st.chats != null
         wakeSwitch.isChecked = st.wakeWordEnabled
-        sensitivityButtons.forEach { (level, button) -> button.selectOption(level == st.wakeSensitivity) }
+        sensitivityButton.text = (st.wakeTuning.thresholdPercent?.let { wakeThresholdLabel(it) }
+            ?: getString(wakePresetLabel(st.wakeTuning.preset))) + "  ›"
         modeButtons.forEachIndexed { i, button -> button.selectOption((i == 1) == st.videoCallEnabled) }
         tokenStatus.text = if (st.hasSdkToken) getString(R.string.settings_token_registered) else getString(R.string.settings_token_unregistered)
         pairStatus.text = st.bleName + " • " + if (st.isPaired) st.linkStatusText else getString(R.string.settings_pair_disconnected)

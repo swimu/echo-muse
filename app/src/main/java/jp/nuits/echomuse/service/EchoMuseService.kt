@@ -128,7 +128,8 @@ data class EchoMuseUiState(
     val pairingRemainingSec: Int = 0,
     val pairingStatusText: String = "",
     val wakeWordEnabled: Boolean = true,
-    val wakeSensitivity: WakeSensitivity = WakeSensitivity.DEFAULT,
+    internal val wakeTuning: WakeTuning = WakeTuning(),
+    internal val wakeTest: WakeTest? = null,
     val wakeListeningActive: Boolean = false,
     val hardwareMicMuted: Boolean = false,
     val micRms: Int = 0,
@@ -400,6 +401,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (appContext == null) {
                 nightDisplay = createNightDisplay(ctx)
                 appContext = ctx
+                val wakeSettings = ctx.getSharedPreferences("wake_sensitivity", Context.MODE_PRIVATE)
+                val preset = WakeSensitivity.entries.firstOrNull {
+                    it.name == wakeSettings.getString("preset", null)
+                } ?: WakeSensitivity.DEFAULT
+                val threshold = wakeSettings.getInt("threshold_percent", 0).takeIf { it in 1..99 }
+                _state.update { it.copy(wakeTuning = WakeTuning(preset, threshold)) }
                 val dir = File(ctx.filesDir, "musegadget")
                 storeDir = dir
                 store = GadgetStateStore(dir)
@@ -581,10 +588,26 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         detectorResetRequested.set(true)
     }
 
-    fun setWakeSensitivity(next: WakeSensitivity) {
-        if (_state.value.wakeSensitivity == next) return
-        _state.update { it.copy(wakeSensitivity = next) }
-        capture.restartAudioLoop()
+    internal fun saveWakeTuning(next: WakeTuning) {
+        appContext?.getSharedPreferences("wake_sensitivity", Context.MODE_PRIVATE)?.edit()
+            ?.putString("preset", next.preset.name)
+            ?.putInt("threshold_percent", next.thresholdPercent ?: 0)
+            ?.apply()
+        val changed = _state.value.wakeTuning != next
+        _state.update { it.copy(wakeTuning = next) }
+        if (changed) capture.restartAudioLoop()
+    }
+
+    internal fun setWakeTest(test: WakeTest?) {
+        detectorResetRequested.set(true)
+        _state.update { it.copy(wakeTest = test) }
+    }
+
+    internal fun finishWakeTest(attempt: WakeTestAttempt) {
+        _state.update {
+            val test = it.wakeTest
+            if (test?.attempt === attempt) it.copy(wakeTest = test.copy(finished = true)) else it
+        }
     }
 
     fun startBlePairing(timeoutSec: Int = 600, force: Boolean = false) {

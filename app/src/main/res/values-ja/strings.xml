@@ -239,4 +239,24 @@
     <string name="briefing_dry">除湿</string>
     <string name="briefing_fan">送風</string>
     <string name="briefing_ac_setpoint">%1$s %2$s℃設定</string>
+    <string name="wake_test_title">Hey Muse の感度調整</string>
+    <string name="wake_test_save">保存</string>
+    <string name="wake_test_no_call">テスト中は通話が始まりません</string>
+    <string name="wake_test_start">テストを開始</string>
+    <string name="wake_test_retry">もう一度試す</string>
+    <string name="wake_test_preset">感度</string>
+    <string name="wake_test_threshold">検知ライン</string>
+    <string name="wake_test_threshold_value">検知ライン  %1$s</string>
+    <string name="wake_test_lower">検知ラインを下げる</string>
+    <string name="wake_test_raise">検知ラインを上げる</string>
+    <string name="wake_test_hint">検知ラインを下げると、小さなスコアでも反応し、誤検知も増えます。</string>
+    <string name="wake_test_no_permission">マイクの許可が必要です</string>
+    <string name="wake_test_muted">マイクがミュートされています</string>
+    <string name="wake_test_detected">Hey Muse を検知しました</string>
+    <string name="wake_test_not_detected">検知できませんでした</string>
+    <string name="wake_test_listening">「Hey Muse」と話してください</string>
+    <string name="wake_test_ready">感度を試してみましょう</string>
+    <string name="wake_test_auto">自動</string>
+    <string name="wake_test_score">判定スコア  %1$.4f</string>
+    <string name="wake_test_peak">瞬間ピーク  %1$.3f</string>
 </resources>

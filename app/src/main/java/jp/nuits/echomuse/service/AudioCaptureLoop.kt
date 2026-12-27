@@ -55,14 +55,18 @@ internal class AudioCaptureLoop(
                 }
                 var record: AndroidMic24kCapture? = null
                 var detector: WakeWordDetector? = null
+                var testDetector: WakeWordDetector? = null
                 try {
-                    val sensitivity = _state.value.wakeSensitivity
-                    detector = WakeWordDetector(sensitivity)
+                    val tuning = _state.value.wakeTuning
+                    detector = WakeWordDetector(tuning.preset)
+                    tuning.reset(detector)
                     record = AndroidMic24kCapture()
 
                     val frameShorts = ShortArray(RealtimeVoiceCall.FRAME_SAMPLES)
                     var silentSamples = 0
                     val muteSamples = RealtimeVoiceCall.SAMPLE_RATE * 600 / 1000
+                    var currentAttempt: WakeTestAttempt? = null
+                    var nextTestSampleMs = 0L
 
                     while (isActive && _state.value.hasMicPermission) {
                         val pcmBytes = record.nextFrame()
@@ -83,25 +87,58 @@ internal class AudioCaptureLoop(
                         }
 
                         if (detectorResetRequested.compareAndSet(true, false)) {
-                            detector.reset()
+                            tuning.reset(detector)
                         }
 
                         val inCooldown = nowElapsed < _state.value.postHangupGuardUntilElapsedMs
                         val curState = _state.value
                         val shouldDetect = !callActive && canListen() &&
                             !inCooldown &&
+                            curState.wakeTest == null &&
                             curState.wakeWordEnabled &&
                             curState.suspendedVmId == null &&
                             curState.isPaired &&
                             curState.effectiveStage == ScreenStage.STANDBY &&
                             !hwMuted
+                        val test = curState.wakeTest
+                        val attempt = test?.attempt?.takeUnless { test.finished || callActive }
+                        if (attempt !== currentAttempt) {
+                            testDetector?.close()
+                            testDetector = null
+                            if (attempt != null) {
+                                testDetector = WakeWordDetector(attempt.tuning.preset)
+                                attempt.tuning.reset(testDetector)
+                                nextTestSampleMs = nowElapsed
+                            }
+                            currentAttempt = attempt
+                        }
 
                         var woke = false
-                        if (shouldDetect) {
+                        if (shouldDetect || (attempt != null && !hwMuted)) {
                             val readTotal = pcmBytes.size / 2
                             ByteBuffer.wrap(pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
                                 .asShortBuffer().get(frameShorts, 0, readTotal)
-                            woke = detector.feed24k(frameShorts, readTotal)
+                            if (attempt == null) {
+                                woke = detector.feed24k(frameShorts, readTotal)
+                            } else {
+                                val tester = checkNotNull(testDetector)
+                                val detected = tester.feed24k(frameShorts, readTotal)
+                                if (detected || nowElapsed >= nextTestSampleMs) {
+                                    nextTestSampleMs = nowElapsed + 100L
+                                    val score = tester.takePeakWindowMean()
+                                    val peak = tester.takePeakScore()
+                                    _state.update { s ->
+                                        val activeTest = s.wakeTest
+                                        if (activeTest?.attempt !== attempt || activeTest.finished) s
+                                        else s.copy(wakeTest = activeTest.copy(
+                                            samples = activeTest.samples + score,
+                                            peak = maxOf(activeTest.peak, peak),
+                                            detected = detected,
+                                            finished = detected,
+                                        ))
+                                    }
+                                }
+                            }
                         }
 
                         val cur = _state.value
@@ -116,8 +153,8 @@ internal class AudioCaptureLoop(
                             }
                         }
 
-                        if (woke && !isCallActive()) {
-                            detector.reset()
+                        if (woke && !isCallActive() && _state.value.wakeTest == null) {
+                            tuning.reset(detector)
                             onWake()
                         }
                     }
@@ -128,6 +165,7 @@ internal class AudioCaptureLoop(
                     _state.update { it.copy(wakeListeningActive = false) }
                     delay(1500L)
                 } finally {
+                    testDetector?.close()
                     try {
                         record?.close()
                     } catch (_: Exception) {
