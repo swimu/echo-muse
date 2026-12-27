@@ -181,7 +181,7 @@
     <string name="briefing_compact_hourly">Kobe hourly forecast</string>
     <string name="briefing_compact_tomorrow">Tomorrow by hour</string>
     <string name="briefing_sample_work">Osaka · Cloudy · Rain 20%</string>
-    <string name="briefing_sample_events">09:30  Project planning\n12:00  Ramen lunch\n15:00  Shopping\n19:00  Weekly review\n20:30  Plan tomorrow</string>
+    <string name="briefing_sample_events">09:30  Project planning\n12:00  Team lunch and schedule review for next month’s community project\n15:00  Weekend shopping and picking up supplies for next week’s event\n19:00  Weekly review\n20:30  Plan tomorrow</string>
     <string name="briefing_sample_tomorrow_events">09:00  Morning walk\n12:00  Ramen lunch\n17:30  Shopping</string>
     <string name="briefing_next_event">Next event</string>
     <string name="briefing_next_tomorrow">Next event · Tomorrow</string>
@@ -205,7 +205,6 @@
     <string name="briefing_weather_unknown">Unknown</string>
     <string name="briefing_checklist">What to bring and wear</string>
     <string name="briefing_prep_note">Prepare for tomorrow</string>
-    <string name="briefing_prep_today">Prepare for today</string>
     <string name="briefing_temperature_chart">Room temp. (12 hours)</string>
     <string name="briefing_sample_checklist">Umbrella · transit pass · earbuds\nBring a light scarf for the wind</string>
     <string name="briefing_sample_prep_note">Pack the charger\nLay out a jacket for the morning walk</string>
@@ -218,7 +217,7 @@
     <string name="briefing_last_temperature">Last %1$s°C</string>
     <string name="briefing_temperature_extremes">High %1$s°C · Low %2$s°C</string>
     <string name="briefing_no_history">No temperature history</string>
-    <string name="briefing_sample_note">Nice work today. Ramen tomorrow! 🍜 Take a bath and get some rest.</string>
+    <string name="briefing_sample_note">Nice work today. Ramen tomorrow! 🍜 Rest up this evening.</string>
     <string name="briefing_hourly">Kobe hourly weather</string>
     <string name="briefing_hourly_tomorrow">Kobe tomorrow by hour</string>
     <string name="briefing_agenda_slide">Agenda</string>

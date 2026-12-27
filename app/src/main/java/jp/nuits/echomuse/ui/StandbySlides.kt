@@ -47,11 +47,11 @@ internal class StandbySlides(
             returnHome = false
             next = 0L
         } else if (next == 0L) {
-            next = now + INTERVAL_MS
+            next = now + HOME_MS
         } else if (!held && now >= next) {
             if (returnHome) show(0, 1) else advance(1)
             returnHome = false
-            next = now + INTERVAL_MS
+            next = now + if (isHome) HOME_MS else DETAIL_MS
         }
     }
 
@@ -80,7 +80,8 @@ internal class StandbySlides(
     }
 
     private companion object {
-        const val INTERVAL_MS = 60_000L
+        const val HOME_MS = 180_000L
+        const val DETAIL_MS = 30_000L
         const val TOUCH_PAUSE_MS = 180_000L
     }
 }

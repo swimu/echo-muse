@@ -180,7 +180,7 @@
     <string name="briefing_compact_hourly">神戸の時間帯別天気</string>
     <string name="briefing_compact_tomorrow">明日の時間帯別天気</string>
     <string name="briefing_sample_work">大阪・くもり　降水20%</string>
-    <string name="briefing_sample_events">09:30  プロジェクト計画\n12:00  ラーメンたろう\n15:00  買い物\n19:00  週次レビュー\n20:30  明日の準備</string>
+    <string name="briefing_sample_events">09:30  プロジェクト計画\n12:00  来月のプロジェクトに向けた昼食会と関係者全員でのスケジュール確認\n15:00  週末の買い出しと来週のイベントで使う備品の受け取り\n19:00  週次レビュー\n20:30  明日の準備</string>
     <string name="briefing_sample_tomorrow_events">09:00  朝の散歩\n12:00  ラーメンたろう\n17:30  買い物</string>
     <string name="briefing_next_event">次の予定</string>
     <string name="briefing_next_tomorrow">次の予定 · 明日</string>
@@ -204,7 +204,6 @@
     <string name="briefing_weather_unknown">不明</string>
     <string name="briefing_checklist">今日の持ち物・服装</string>
     <string name="briefing_prep_note">明日の準備</string>
-    <string name="briefing_prep_today">今日の準備</string>
     <string name="briefing_temperature_chart">室温の変化（直近12時間）</string>
     <string name="briefing_sample_checklist">折りたたみ傘・定期・イヤホン\n風が冷えるので薄手のマフラー</string>
     <string name="briefing_sample_prep_note">バッグに充電器を入れる\n朝の散歩用に上着を出しておく</string>
@@ -217,7 +216,7 @@
     <string name="briefing_last_temperature">最終 %1$s℃</string>
     <string name="briefing_temperature_extremes">最高 %1$s℃　最低 %2$s℃</string>
     <string name="briefing_no_history">室温の履歴は未取得</string>
-    <string name="briefing_sample_note">今日もおつかれさま。明日はラーメンたろうだね🍜 おふろ入ってゆっくり休んでね</string>
+    <string name="briefing_sample_note">今日もおつかれさま。明日はラーメンたろうだね🍜 帰りに好きな飲み物を買って、おふろに入ったらゆっくり休んでね。</string>
     <string name="briefing_hourly">神戸の時間帯別天気</string>
     <string name="briefing_hourly_tomorrow">明日の神戸・時間帯別天気</string>
     <string name="briefing_agenda_slide">予定一覧</string>

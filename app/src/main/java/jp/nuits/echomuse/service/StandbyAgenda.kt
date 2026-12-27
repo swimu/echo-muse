@@ -7,8 +7,13 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 
 internal val standbyZone: ZoneId = ZoneId.of("Asia/Tokyo")
+private const val STANDBY_DAY_START_HOUR = 5
+
+internal fun standbyDate(time: ZonedDateTime): LocalDate =
+    time.withZoneSameInstant(standbyZone).minusHours(STANDBY_DAY_START_HOUR.toLong()).toLocalDate()
 
 data class StandbyEvent(
     val title: String,
@@ -24,6 +29,13 @@ data class StandbyAgenda(
     val expiresAt: Instant,
     val events: List<StandbyEvent>,
 ) {
+    internal fun eventsOn(day: LocalDate, now: Instant): List<StandbyEvent>? {
+        if (now >= expiresAt || day !in date..date.plusDays(1)) return null
+        val startOfDay = day.atStartOfDay(standbyZone).toInstant()
+        val endOfDay = day.plusDays(1).atStartOfDay(standbyZone).toInstant()
+        return events.filter { it.start < endOfDay && it.end > startOfDay }
+    }
+
     companion object {
         internal fun parse(params: JSONObject, now: Instant = Instant.now()): StandbyAgenda = try {
             val date = LocalDate.parse(params.optString("date"))
@@ -32,9 +44,10 @@ data class StandbyAgenda(
             val expires = OffsetDateTime.parse(params.optString("expires_at")).toInstant()
             val items = requireNotNull(params.optJSONArray("events"))
             val first = date.atStartOfDay(standbyZone).toInstant()
-            val until = date.plusDays(2).atStartOfDay(standbyZone).toInstant()
+            val until = date.plusDays(2).atStartOfDay(standbyZone)
+            val latestExpiry = until.plusHours(STANDBY_DAY_START_HOUR.toLong()).toInstant()
             require(date in today.minusDays(1)..today && !fetched.isAfter(now.plusSeconds(120)))
-            require(expires > now && expires > fetched && expires <= until && items.length() <= 100)
+            require(expires > now && expires > fetched && expires <= latestExpiry && items.length() <= 100)
             val events = List(items.length()) { index ->
                 val item = requireNotNull(items.optJSONObject(index))
                 val title = sanitizeDisplayText(item.opt("title") as? String ?: "").trim()
@@ -42,7 +55,8 @@ data class StandbyAgenda(
                 val end = OffsetDateTime.parse(item.optString("end")).toInstant()
                 val allDay = item.opt("all_day") as? Boolean
                 val color = item.opt("color") as? String
-                require(title.isNotEmpty() && title.length <= 200 && start < end && end > first && start < until)
+                require(title.isNotEmpty() && title.length <= 200 && start < end && end > first &&
+                    start < until.toInstant())
                 require(!item.has("all_day") || allDay != null)
                 require(!item.has("color") || color?.matches(eventColor) == true)
                 StandbyEvent(title, start, end, allDay == true, color)

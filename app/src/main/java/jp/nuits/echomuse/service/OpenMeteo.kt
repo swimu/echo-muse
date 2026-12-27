@@ -9,6 +9,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.time.DateTimeException
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
 
@@ -16,6 +17,9 @@ internal enum class WeatherLocation(val latitude: String, val longitude: String)
     KOBE("34.72", "135.26"),
     OSAKA("34.69", "135.49"),
 }
+
+internal fun showsOsakaWeather(japanTime: LocalDateTime): Boolean =
+    japanTime.dayOfWeek <= DayOfWeek.FRIDAY && japanTime.hour in 5..11
 
 internal data class CurrentWeather(val temperature: Double, val code: Int, val isDay: Boolean)
 internal data class HourlyWeather(val time: LocalDateTime, val temperature: Double, val code: Int, val rainChance: Int?)
