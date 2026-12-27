@@ -30,12 +30,16 @@ internal class StandbyMotion(
         if (held) return
         val now = SystemClock.uptimeMillis()
         if (nextShift == 0L) {
-            nextShift = now + 30_000
+            nextShift = now + SHIFT_INTERVAL_MS
         } else if (now >= nextShift) {
             val (x, y) = shifts[drift]
             drift = (drift + 1) % shifts.size
             driftViews.forEach { it.animate().translationX(x).translationY(y).setDuration(2000).start() }
-            nextShift = now + 30_000
+            nextShift = now + SHIFT_INTERVAL_MS
         }
+    }
+
+    private companion object {
+        const val SHIFT_INTERVAL_MS = 180_000L
     }
 }

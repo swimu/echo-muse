@@ -10,7 +10,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 class OpenMeteoTest {
-    @Test fun usesRequestedCoordinatesAndJapanTimeWithoutAnApiKey() {
+    @Test fun usesRegionalCoordinatesAndJapanTimeWithoutAnApiKey() {
         val kobe = OpenMeteo.requestUrl(WeatherLocation.KOBE)
         val osaka = OpenMeteo.requestUrl(WeatherLocation.OSAKA)
         assertEquals("api.open-meteo.com", kobe.host)
@@ -18,6 +18,16 @@ class OpenMeteoTest {
         assertTrue(osaka.query.contains("latitude=34.69&longitude=135.49"))
         assertTrue(kobe.query.contains("timezone=Asia/Tokyo&forecast_days=8"))
         assertFalse(kobe.query.contains("apikey"))
+    }
+
+    @Test fun showsOsakaOnlyOnWeekdayMornings() {
+        val monday = LocalDate.of(2026, 12, 28)
+        assertFalse(showsOsakaWeather(monday.atTime(4, 59)))
+        assertTrue(showsOsakaWeather(monday.atTime(5, 0)))
+        assertTrue(showsOsakaWeather(monday.plusDays(4).atTime(11, 59)))
+        assertFalse(showsOsakaWeather(monday.atTime(12, 0)))
+        assertFalse(showsOsakaWeather(monday.plusDays(5).atTime(8, 0)))
+        assertFalse(showsOsakaWeather(monday.minusDays(1).atTime(8, 0)))
     }
 
     @Test fun parsesThreeForecastSectionsWithoutMistakingMissingRainChanceForZero() {

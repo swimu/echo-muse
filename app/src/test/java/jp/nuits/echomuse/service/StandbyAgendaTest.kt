@@ -8,6 +8,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.time.LocalDate
 
 class StandbyAgendaTest {
     private val now = Instant.parse("2026-12-27T23:00:00Z")
@@ -24,6 +25,34 @@ class StandbyAgendaTest {
         assertEquals("invalid_params", assertThrows(CommandFailure::class.java) {
             StandbyAgenda.parse(expired, now)
         }.code)
+    }
+
+    @Test fun switchesDisplayDateAtFiveAndUsesOnlyCoveredDaysUntilTheNextDelivery() {
+        val before = Instant.parse("2026-12-28T19:59:59Z")
+        val after = before.plusSeconds(1)
+        val previousDay = LocalDate.parse("2026-12-28")
+        val newDay = previousDay.plusDays(1)
+        val event = JSONObject()
+            .put("title", "Morning appointment")
+            .put("start", "2026-12-29T09:00:00+09:00")
+            .put("end", "2026-12-29T10:00:00+09:00")
+        val snapshot = StandbyAgenda.parse(
+            payload(JSONArray().put(event)).put("expires_at", "2026-12-30T05:00:00+09:00"),
+            before,
+        )
+
+        assertEquals(previousDay, standbyDate(before.atZone(standbyZone)))
+        assertEquals(newDay, standbyDate(after.atZone(standbyZone)))
+        assertTrue(snapshot.eventsOn(previousDay, before)!!.isEmpty())
+        assertEquals("Morning appointment", snapshot.eventsOn(newDay, after)?.single()?.title)
+        assertEquals(null, snapshot.eventsOn(newDay.plusDays(1), after))
+        assertEquals(null, snapshot.eventsOn(newDay, snapshot.expiresAt))
+        assertThrows(CommandFailure::class.java) {
+            StandbyAgenda.parse(
+                payload().put("expires_at", "2026-12-30T05:00:01+09:00"),
+                before,
+            )
+        }
     }
 
     @Test fun preservesOptionalCalendarColorsAndRejectsInvalidValues() {
